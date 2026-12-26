@@ -1,0 +1,17 @@
+{
+  "name": "报价比价系统",
+  "image": "mcr.microsoft.com/devcontainers/python:3.12",
+  "postCreateCommand": "pip install -r requirements.txt",
+  "postStartCommand": "bash scripts/start_codespace.sh",
+  "forwardPorts": [8010],
+  "portsAttributes": {
+    "8010": {
+      "label": "报价比价系统",
+      "onAutoForward": "openBrowser",
+      "visibility": "public"
+    }
+  },
+  "hostRequirements": {
+    "cpus": 2
+  }
+}

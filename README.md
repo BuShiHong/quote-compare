@@ -90,6 +90,25 @@ docker run -d -p 8010:8010 \
   quote-compare
 ```
 
+## 用 GitHub Codespaces 临时公网访问（免费，无需绑卡）
+
+不想绑卡时，可以直接用 GitHub 自带的 Codespaces 跑起来，拿到一个 `https://<codespace 名>-8010.app.github.dev/` 的公网网址（仓库里的 `.devcontainer/devcontainer.json` 已配好自动安装依赖、启动服务、公开 8010 端口）：
+
+1. **配置 Codespaces secrets**（仓库 Settings → Secrets and variables → Codespaces → New repository secret，或 <https://github.com/settings/codespaces> 新建并授权给 `quote-compare` 仓库）：
+   - `KLD_USERNAME`、`KLD_PASSWORD`：凯利德·跨境Q5 账号
+   - `ITDIDA_USERNAME`、`ITDIDA_PASSWORD`：祺胜·易抵达 账号
+2. 打开仓库首页 → **Code → Codespaces → Create codespace on main**。
+3. 等 1 分钟左右环境初始化完成：会自动 `pip install` 并后台启动服务，同时自动打开 8010 端口的预览页。
+4. 在 Codespace 下方的 **Ports（端口）** 面板里，8010 端口那一行右键 → **Port Visibility → Public**（devcontainer 已默认设为 public，若仍显示 Private 就手动点一下），然后复制它的 Forwarded Address（形如 `https://xxx-8010.app.github.dev/`）发给别人即可访问。
+5. 没配 secrets 时服务也能启动，但两个系统会报「未配置账号」；也可以直接在 Codespace 终端里临时 `export KLD_USERNAME=... KLD_PASSWORD=... ITDIDA_USERNAME=... ITDIDA_PASSWORD=...` 后执行 `bash scripts/start_codespace.sh`。
+
+注意：
+
+- **临时性质**：Codespace 默认闲置 30 分钟自动停止，停止后网址就打不开；回到 <https://github.com/codespaces> 重新打开同一个 Codespace（网址不变），启动脚本会再次拉起服务。
+- **免费额度**：GitHub 个人免费账号每月 120 核时 + 15GB 存储（2 核机器约 60 小时/月）。不用时在 Codespaces 页面点 Stop / Delete，避免耗额度。
+- **账号是共享的**：拿到网址的人都在用你配置的两个系统账号查价。
+- 服务日志：Codespace 终端里 `tail -f /tmp/quote-compare.log`。
+
 ## 数据来源说明
 
 ### 1. 凯利德·跨境Q5（实时，type = kld）
@@ -164,6 +183,10 @@ docker run -d -p 8010:8010 \
 ├── requirements.txt        # 运行依赖（requirements-dev.txt 另含 pytest）
 ├── Dockerfile              # 容器镜像（监听 $PORT，本地默认 8010）
 ├── render.yaml             # Render Blueprint（一键部署到 Render）
+├── .devcontainer/
+│   └── devcontainer.json   # GitHub Codespaces：自动装依赖、启动服务、公开 8010 端口
+├── scripts/
+│   └── start_codespace.sh  # Codespaces 后台启动脚本（端口已占用则不重复启动）
 ├── adapters/
 │   ├── base.py             # 适配器基类、字段归一化、评分、排序
 │   ├── kld.py              # 跨境Q5 实时接口适配器（含 sign/token 算法）
