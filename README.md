@@ -59,7 +59,32 @@ python -m pytest tests -q
 KLD_USERNAME=... KLD_PASSWORD=... ITDIDA_USERNAME=... ITDIDA_PASSWORD=... python -m pytest tests -q
 ```
 
-## 部署到网上（Render，让别人直接打开网址用）
+## 部署到 Hugging Face Spaces（免费 CPU 套餐，无需绑卡，推荐）
+
+`deploy/huggingface/` 里是该平台的部署壳：`Dockerfile` 在构建时克隆本仓库 `main` 分支并启动服务（监听 8010 端口，`README.md` 里的 `app_port: 8010` 已声明）；`deploy.py` 用 Hugging Face 的 API 一步完成创建 Space、上传文件、写入账号 secret。
+
+1. 注册/登录 <https://huggingface.co>（只要邮箱，不用绑卡）。
+2. 打开 <https://huggingface.co/settings/tokens> → **Create new token** → 类型选 **Write** → 复制 `hf_...` 开头的 token。
+3. 在仓库根目录运行（token 和账号都走环境变量，不会写进仓库）：
+
+   ```bash
+   HF_TOKEN=hf_xxx KLD_USERNAME=... KLD_PASSWORD=... ITDIDA_USERNAME=... ITDIDA_PASSWORD=... \
+     python deploy/huggingface/deploy.py
+   ```
+
+   脚本会：创建公开 Space `https://huggingface.co/spaces/<用户名>/quote-compare` → 上传 `README.md` 和 `Dockerfile` → 写入 `KLD_USERNAME` / `KLD_PASSWORD` / `ITDIDA_USERNAME` / `ITDIDA_PASSWORD` 四个 secret → 等构建完成并打印公网网址 `https://<用户名>-quote-compare.hf.space`。
+
+也可以手动操作：在 <https://huggingface.co/new-space> 新建 Space（SDK 选 **Docker**、模板 Blank、硬件 **CPU basic · Free**），再把 `deploy/huggingface/README.md` 和 `Dockerfile` 两个文件传上去，并在 Space 的 **Settings → Variables and secrets** 里添加 4 个 secret（`KLD_USERNAME`、`KLD_PASSWORD`、`ITDIDA_USERNAME`、`ITDIDA_PASSWORD`）。
+
+注意：
+
+- **账号是共享的**：公网网址上的每一次查价都用你在 Space 里配置的两个系统账号实时请求对方接口。网址发给谁，谁就能用你的账号查价。
+- **免费套餐会休眠**：48 小时没人访问后 Space 会休眠，再次打开约 30 秒~1 分钟唤醒；查价本身约 4~8 秒。
+- **更新代码**：GitHub 推送新代码后，在 Space 的 Settings 里点 **Factory rebuild**，或重新运行一次 `deploy.py`。
+- 国内访问 `hf.space` 可能需要梯子；对方的物流系统如果对境外机房 IP 有限制，Space 的 Logs 里会看到对应报错。
+- 不想公开时，在 Space 的 Settings 里把可见性改为 Private 或删除 Space。
+
+## 部署到 Render（免费套餐需要绑卡验证）
 
 仓库自带 `render.yaml`（Render Blueprint）和 `Dockerfile`，不需要改代码：
 
@@ -187,6 +212,10 @@ docker run -d -p 8010:8010 \
 │   └── devcontainer.json   # GitHub Codespaces：自动装依赖、启动服务、公开 8010 端口
 ├── scripts/
 │   └── start_codespace.sh  # Codespaces 后台启动脚本（端口已占用则不重复启动）
+├── deploy/huggingface/
+│   ├── README.md           # Hugging Face Space 配置（sdk: docker, app_port: 8010）
+│   ├── Dockerfile          # Space 镜像：克隆本仓库 main 并启动服务
+│   └── deploy.py           # 一键创建 Space、上传文件、写入账号 secret
 ├── adapters/
 │   ├── base.py             # 适配器基类、字段归一化、评分、排序
 │   ├── kld.py              # 跨境Q5 实时接口适配器（含 sign/token 算法）
