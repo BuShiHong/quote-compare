@@ -1,0 +1,93 @@
+{
+  "_说明": "数据来源配置示例。config/systems.json 的 systems 数组里按此结构配置；type 支持 kld（跨境Q5 专用适配器）、itdida（祺胜·易抵达 专用适配器）和 generic_http（通用 HTTP 配置驱动适配器）。前两项是当前已接入的两个实时数据源，第 3 项是接入其他系统时的模板。账号密码建议用环境变量（KLD_USERNAME/KLD_PASSWORD、ITDIDA_USERNAME/ITDIDA_PASSWORD），也可以直接填在 username/password 里（明文，注意保管）。",
+  "systems": [
+    {
+      "id": "kld",
+      "label": "凯利德·跨境Q5",
+      "type": "kld",
+      "enabled": true,
+      "base_url": "https://kld.intelink.net.cn",
+      "company": "10494",
+      "company_id": 10494,
+      "system_code": "MMS.WEB.C",
+      "username": "环境变量 KLD_USERNAME（或直接填账号）",
+      "password": "环境变量 KLD_PASSWORD（或直接填密码）"
+    },
+    {
+      "id": "itdida",
+      "label": "祺胜·易抵达",
+      "type": "itdida",
+      "enabled": true,
+      "base_url": "https://qsh.itdida.com/itdida-api",
+      "subdomain": "qsh",
+      "username": "环境变量 ITDIDA_USERNAME（或直接填账号）",
+      "password": "环境变量 ITDIDA_PASSWORD（或直接填密码）",
+      "wayTypeList": [0, 2],
+      "ws_timeout": 25
+    },
+    {
+      "id": "other_sys",
+      "label": "其他物流系统（模板，未启用）",
+      "type": "generic_http",
+      "enabled": false,
+      "base_url": "https://api.example.com",
+      "auth": {
+        "type": "login",
+        "login_url": "/api/login",
+        "login_method": "POST",
+        "login_body": { "username": "{username}", "password": "{password}" },
+        "username": "YOUR_ACCOUNT",
+        "password": "YOUR_PASSWORD",
+        "login_token_path": "data.token",
+        "header": "Authorization",
+        "prefix": "Bearer "
+      },
+      "quote": {
+        "url": "/api/quote",
+        "method": "POST",
+        "headers": {},
+        "body": {
+          "dest": "{destCode}",
+          "weight": "{actual}",
+          "volume": "{volcbm}",
+          "pcs": "{pcs}",
+          "goodsType": "{goodsType}",
+          "productLargeId": "{productLargeId}"
+        },
+        "list_path": "data.list",
+        "exception_field": "exception",
+        "mapping": {
+          "productName": "productName",
+          "productCategoryName": "category",
+          "productLargeName": "productLargeName",
+          "destName": "destName",
+          "weig": "chargeWeight",
+          "divSize": "divisor",
+          "formulaYf": "formula",
+          "chargeYf": "freight",
+          "otherfeeStandard": "surcharge",
+          "totalChargeStandard": "totalPrice",
+          "totalChargeUnitSum": "unitPrice",
+          "usableGoodsTypes": "goodsTypes",
+          "remarkList": "remarks",
+          "otherfeeList": "feeItems"
+        }
+      },
+      "meta": {
+        "productLarge": [
+          { "id": null, "name": "全部产品" },
+          { "id": 1001, "name": "DHL" },
+          { "id": 1002, "name": "FEDEX" }
+        ],
+        "warehouses": [{ "id": 1, "code": "SZ", "name": "深圳仓" }],
+        "destinations": [
+          { "id": 840, "destCode": "US", "destName": "美国" },
+          { "id": 124, "destCode": "CA", "destName": "加拿大" }
+        ],
+        "fbaWarehouses": [],
+        "goodsTypes": [{ "code": "PH", "name": "普货" }, { "code": "DD", "name": "带电" }],
+        "packings": [{ "code": "WPX", "name": "WPX(纸箱)" }]
+      }
+    }
+  ]
+}

@@ -1,0 +1,818 @@
+"""报价比价系统 测试。
+
+运行：python -m pytest tests -q
+实时接口用例（未设置环境变量时自动跳过）：
+- kld 实时：需要环境变量 KLD_USERNAME / KLD_PASSWORD
+- 祺胜·易抵达 实时：需要环境变量 ITDIDA_USERNAME / ITDIDA_PASSWORD
+- 双系统融合实时：以上四个环境变量都要有
+"""
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
+from unittest import mock
+
+import pytest
+import websocket
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+import app as app_module  # noqa: E402
+from adapters import create_adapter, normalize_quote, score_quotes, sort_quotes, summarize_exceptions  # noqa: E402
+from adapters.base import QuoteError  # noqa: E402
+from adapters.generic import GenericHttpAdapter, _dig, _render  # noqa: E402
+from adapters.itdida import ItdidaAdapter, _clean_remark, make_digest, tab_group  # noqa: E402
+
+client = TestClient(app_module.app)
+US = 225160
+
+
+def load_systems_cfg():
+    return json.loads((ROOT / "config" / "systems.json").read_text(encoding="utf-8"))["systems"]
+
+
+def get_cfg(system_id):
+    return next(s for s in load_systems_cfg() if s["id"] == system_id)
+
+
+# 通用适配器（generic_http）测试用配置：与 config/systems.example.json 里的模板结构一致
+GENERIC_CFG = {
+    "id": "generic", "label": "通用系统", "type": "generic_http", "enabled": True,
+    "base_url": "https://generic.example.invalid",
+    "auth": {"type": "none"},
+    "quote": {
+        "url": "/api/quotes/query", "method": "POST", "headers": {},
+        "body": {"priceType": "sell", "countryCode": "{destCode}", "postcode": "{reZip}", "city": "{reCity}",
+                 "province": "{reState}", "fbaCode": "{reWhCode}", "pcs": "{pcs}",
+                 "actualWeight": "{actual}", "volumeCbm": "{volcbm}"},
+        "list_path": "results", "exception_field": "exception",
+        "unavailable_list_path": "unavailable", "unavailable_reason_field": "reason",
+        "unavailable_name_field": "channelName",
+        "otherfee_mapping": {"ardedName": "name", "charge": "amount", "formula": "typeLabel", "remark": "remark"},
+        "tab_filter": {"fields": ["productName", "productCode"],
+                       "by_product_large_id": {"1559": ["DHL"], "1560": ["FEDEX", "联邦"],
+                                               "1561": ["UPS"], "1469": ["专线"]}},
+        "mapping": {
+            "productId": "channelId", "productName": "channelName", "productCode": "channelCode",
+            "productLargeId": "groupId", "productLargeName": "groupName", "productCategoryId": "providerId",
+            "productCategoryName": "providerName", "destName": "$query.countryName",
+            "weig": "chargeableWeight", "divSize": "divisor", "formulaYf": "formula",
+            "chargeYf": "baseFreight", "otherfeeStandard": "surchargeTotal", "totalChargeStandard": "total",
+            "totalChargeUnitSum": "unitPrice", "otherfeeList": "surcharges", "remarkList": "remark",
+            "agingText": "transitDays", "zoneSchemeZoneName": "zoneCode", "ruleFlipName": "matchedRule",
+            "quoteGroupName": "groupName", "standardCur": "currency",
+        },
+    },
+}
+
+
+# 合成的 kld 风格原始报价条目（与真实响应字段一致）
+def kld_item(**over):
+    it = {
+        "chargeUnit": "KG", "chargeYf": 913.97, "chargeYfCur": "CNY", "chargeYfNoFuel": 654.0,
+        "chargeYfStandard": 913.97, "chargeYfUnitSum": 45.7, "createUserName": "杨敏", "destName": "美国",
+        "divSize": 5000, "exch": 1, "formulaYf": "(654)*1.3975", "fuelCharge": 259.97, "fuelRate": 0.3975,
+        "hikePlusPrice": 0, "isUsing": "Y", "manageFeeList": [], "managementfeeStandard": 0,
+        "otherFeeUnitSum": 55.31,
+        "otherfeeList": [
+            {"ardedCode": "49", "ardedName": "国际处理费", "charge": 19.0, "formula": " 19",
+             "remark": " 目的地 包含 (PR/波多黎各|US/美国) "},
+            {"ardedCode": "677", "ardedName": "旺季附加费", "charge": 173.29, "formula": "( 20 * 6.2)*(1+0.3975)",
+             "fuelCharge": 49.29, "remark": " 目的地 包含 (US/美国) "},
+        ],
+        "otherfeeStandard": 192.29, "productCategoryId": 4016, "productCategoryName": "UPS-JK",
+        "productCode": "香港UPS进口红单Y22", "productId": 50155, "productLargeId": 1561,
+        "productLargeName": "UPS", "productName": "香港UPS进口红单Y22", "quoteGroupName": "同行",
+        "quoteId": 114839, "quoteMode": "CUSTOM", "quoteStartDate": 1797410478000,
+        "remarkList": [{"isCategory": "N", "productId": 50155, "productRemarkType": "UNIFIED", "remark": "备注：此价格为进口到香港的价格"}],
+        "ruleFlipId": 3259, "ruleFlipName": "单件取大累加", "runTime": 398, "standardCur": "CNY",
+        "startQuoteMode": "CUSTOM", "systemChannelId": 50155, "totalChargeStandard": 1106.26,
+        "totalChargeUnitSum": 55.31, "usableGoodsTypes": "PH,DD,NZDC,PTDC,PI969,PI970",
+        "vol": 20.0, "volcbm": 0.1, "weig": 20.0, "zoneSchemeZoneName": "11",
+    }
+    it.update(over)
+    return it
+
+
+def kld_items():
+    """3 条有效 + 2 条异常，模拟 kld 返回。"""
+    return [
+        kld_item(),
+        kld_item(productId=50156, productName="香港UPS进口H1", productCode="香港UPS进口H1",
+                 totalChargeStandard=1117.44, totalChargeUnitSum=55.87, chargeYf=925.15, chargeYfUnitSum=46.26),
+        kld_item(productId=50157, productName="大陆UPS进口蓝单H7", productCode="大陆UPS进口蓝单H7",
+                 totalChargeStandard=1156.57, totalChargeUnitSum=57.83, chargeYf=964.28, chargeYfUnitSum=48.21),
+        kld_item(productId=60001, productName="某不可用渠道", exception="目的地未设置分区"),
+        kld_item(productId=60002, productName="另一不可用渠道", exception="未找到重量段"),
+    ]
+
+
+# ---------- 归一化 / 评分 / 排序 ----------
+def test_normalize_kld_item():
+    q = normalize_quote(kld_item(), "kld", "凯利德")
+    assert q["system"] == "kld" and q["systemLabel"] == "凯利德"
+    assert q["productName"] == "香港UPS进口红单Y22"
+    assert q["productLargeName"] == "UPS" and q["productCategoryName"] == "UPS-JK"
+    assert q["weig"] == 20.0 and q["volcbm"] == 0.1 and q["divSize"] == 5000
+    assert q["totalChargeStandard"] == 1106.26 and q["totalChargeUnitSum"] == 55.31
+    assert q["otherfeeStandard"] == 192.29 and len(q["otherfeeList"]) == 2
+    assert len(q["remarkList"]) == 1 and q["remarkList"][0]["remark"].startswith("备注")
+    assert q["aging"] is None and q["agingText"] == ""
+    assert q["exception"] == ""
+
+
+def test_normalize_generic_item_with_aging_text():
+    item = {"productName": "E2E-DHL红单", "totalChargeStandard": 472.0, "totalChargeUnitSum": 23.6,
+            "agingText": "3-5个工作日", "remarkList": "渠道备注", "weig": "20", "divSize": "5000"}
+    q = normalize_quote(item, "generic", "通用系统")
+    assert q["agingText"] == "3-5个工作日" and q["aging"] is None
+    assert q["remarkList"] == []  # 非列表一律归一为空列表（字符串由 generic 适配器转成列表）
+    assert q["weig"] == 20.0 and q["divSize"] == 5000.0
+
+
+def test_score_and_flags():
+    valid = [normalize_quote(x, "kld", "凯利德") for x in kld_items() if not x.get("exception")]
+    agg = score_quotes(valid)
+    assert agg["minTotal"] == 1106.26 and agg["minUnit"] == 55.31
+    cheapest = [q for q in valid if q["isLowestTotal"]]
+    assert len(cheapest) == 1 and cheapest[0]["productId"] == 50155
+    assert cheapest[0]["priceScore"] == 100.0
+    q = cheapest[0]
+    assert q["feeScore"] == 100 and q["agingScore"] == 60
+    assert q["score"] == round(100 * 0.8 + 100 * 0.1 + 60 * 0.1, 1)  # 96.0
+    assert q["isBestScore"] is True
+    for x in valid:
+        assert 0 < x["score"] <= 100
+        assert x["priceScore"] <= 100
+
+
+def test_fee_score_without_breakdown():
+    items = [kld_item(productId=1, totalChargeStandard=100.0, otherfeeStandard=10.0, otherfeeList=[])]
+    q = normalize_quote(items[0], "kld", "凯利德")
+    score_quotes([q])
+    assert q["feeScore"] == 60
+    items2 = [kld_item(productId=2, totalChargeStandard=100.0, otherfeeStandard=0.0, otherfeeList=[])]
+    q2 = normalize_quote(items2[0], "kld", "凯利德")
+    score_quotes([q2])
+    assert q2["feeScore"] == 100
+
+
+def test_aging_score_when_present():
+    a = normalize_quote(kld_item(productId=1, aging=3, totalChargeStandard=100.0), "x", "X")
+    b = normalize_quote(kld_item(productId=2, aging=6, totalChargeStandard=100.0), "x", "X")
+    score_quotes([a, b])
+    assert a["agingScore"] == 100.0 and b["agingScore"] == 50.0
+
+
+def test_sort_quotes():
+    valid = [normalize_quote(x, "kld", "凯利德") for x in kld_items() if not x.get("exception")]
+    score_quotes(valid)
+    assert sort_quotes(valid, "PRICE")[0]["totalChargeStandard"] == 1106.26
+    assert sort_quotes(valid, "SCORE")[0]["score"] == max(q["score"] for q in valid)
+    assert sort_quotes(valid, "UNIT")[0]["totalChargeUnitSum"] == 55.31
+
+
+def test_summarize_exceptions():
+    items = kld_items()
+    s = summarize_exceptions(items)
+    assert {"reason": "目的地未设置分区", "count": 1} in s
+    assert {"reason": "未找到重量段", "count": 1} in s
+    assert sum(x["count"] for x in s) == 2
+
+
+# ---------- 通用适配器 ----------
+def test_dig_and_render():
+    assert _dig({"a": {"b": [{"c": 1}]}}, "a.b.0.c") == 1
+    assert _dig({"a": 1}, "x.y", "def") == "def"
+    ctx = {"destCode": "US", "actual": "10", "pcs": 2}
+    assert _render({"d": "{destCode}", "w": "{actual}", "n": "{pcs}", "x": "a-{destCode}"}, ctx) == {"d": "US", "w": "10", "n": 2, "x": "a-US"}
+
+
+def test_generic_adapter_shape():
+    """模拟一个 HTTP 报价接口的返回结构，验证配置映射、附加费、不可用原因、页签过滤。"""
+    cfg = GENERIC_CFG
+    fake_resp = {
+        "ok": True,
+        "query": {"countryCode": "US", "countryName": "美国", "pcs": 1, "actualWeight": 10, "volumeCbm": 0.1},
+        "results": [
+            {
+                "channelId": 1, "channelCode": "E2E-DHL-US", "channelName": "E2E-DHL红单", "channelFullName": "",
+                "groupName": "E2E快递", "providerId": 1, "providerName": "E2E服务商", "currency": "RMB",
+                "transitDays": "3-5个工作日", "divisor": 5000, "zoneCode": "Z1", "matchedRule": "country",
+                "chargeableWeight": 20, "baseFreight": 400, "surchargeTotal": 72, "total": 472, "unitPrice": 23.6,
+                "formula": "20×20 + 燃油附加费 18%=72.00 = 472.00", "remark": "",
+                "surcharges": [{"id": 1, "type": "fuel", "typeLabel": "燃油附加费", "name": "燃油附加费",
+                                "calcModeLabel": "按比例", "value": 0.18, "amount": 72, "remark": ""}],
+            }
+        ],
+        "unavailable": [
+            {"channelId": 2, "channelCode": "E2E-UPS-US", "channelName": "E2E-UPS红单", "reason": "未找到该目的地对应的分区"}
+        ],
+        "summary": {"total": 2, "valid": 1, "invalid": 1},
+    }
+    fake = mock.Mock()
+    fake.json.return_value = fake_resp
+    with mock.patch("adapters.generic.requests.Session.request", return_value=fake) as m:
+        adapter = GenericHttpAdapter(cfg)
+        items = adapter.quote({"productLargeId": None, "destCode": "US", "destName": "美国", "reZip": "", "reCity": "",
+                               "reState": "", "reWhCode": "", "pcs": 1, "actual": "10", "volcbm": "0.1"})
+        # 校验请求体渲染
+        call = m.call_args
+        assert call.args[0] == "POST" and call.args[1].endswith("/api/quotes/query")
+        assert call.kwargs["json"] == {"priceType": "sell", "countryCode": "US", "postcode": "", "city": "",
+                                       "province": "", "fbaCode": "", "pcs": 1, "actualWeight": "10", "volumeCbm": "0.1"}
+    assert len(items) == 2
+    valid = [x for x in items if not x["exception"]]
+    assert len(valid) == 1
+    it = valid[0]
+    assert it["productName"] == "E2E-DHL红单" and it["productCode"] == "E2E-DHL-US"
+    assert it["destName"] == "美国"  # $query.countryName 根路径
+    assert it["totalChargeStandard"] == 472.0 and it["totalChargeUnitSum"] == 23.6
+    assert it["weig"] == 20.0 and it["divSize"] == 5000.0
+    assert it["agingText"] == "3-5个工作日"
+    assert it["otherfeeList"] == [{"ardedName": "燃油附加费", "charge": 72, "formula": "燃油附加费", "remark": ""}]
+    assert it["remarkList"] == []
+    unavailable = [x for x in items if x["exception"]]
+    assert unavailable[0]["exception"] == "未找到该目的地对应的分区"
+    # 归一化 + 评分
+    nq = normalize_quote(it, "generic", "通用系统")
+    assert nq["productCategoryName"] == "E2E服务商" and nq["productLargeName"] == "E2E快递"
+    assert nq["agingText"] == "3-5个工作日" and nq["aging"] is None
+    assert isinstance(nq["otherfeeList"], list) and isinstance(nq["remarkList"], list)
+
+
+def test_generic_adapter_tab_filter():
+    cfg = GENERIC_CFG
+    fake = mock.Mock()
+    fake.json.return_value = {
+        "ok": True, "query": {"countryName": "美国"},
+        "results": [
+            {"channelId": 1, "channelCode": "E2E-DHL-US", "channelName": "E2E-DHL红单", "groupName": "E2E快递",
+             "providerName": "E2E服务商", "chargeableWeight": 20, "baseFreight": 400, "surchargeTotal": 72,
+             "total": 472, "unitPrice": 23.6, "formula": "f", "remark": "", "surcharges": [], "divisor": 5000},
+            {"channelId": 3, "channelCode": "E2E-UPS-US", "channelName": "E2E-UPS红单", "groupName": "E2E快递",
+             "providerName": "E2E服务商", "chargeableWeight": 20, "baseFreight": 500, "surchargeTotal": 90,
+             "total": 590, "unitPrice": 29.5, "formula": "f", "remark": "", "surcharges": [], "divisor": 5000},
+        ],
+        "unavailable": [],
+    }
+    with mock.patch("adapters.generic.requests.Session.request", return_value=fake):
+        adapter = GenericHttpAdapter(cfg)
+        req = {"productLargeId": None, "destCode": "US", "pcs": 1, "actual": "10", "volcbm": "0.1"}
+        assert len(adapter.quote(req)) == 2  # 全部产品不过滤
+        req["productLargeId"] = 1559  # DHL 页签 -> 只保留名称/编码含 DHL 的
+        dhl = adapter.quote(req)
+        assert len(dhl) == 1 and dhl[0]["productName"] == "E2E-DHL红单"
+        req["productLargeId"] = 1560  # FEDEX 页签 -> 无匹配
+        assert adapter.quote(req) == []
+
+
+def test_generic_adapter_error_message():
+    """对方接口返回 400 + {error: ...} 时，应把对方的错误文案原样带给用户。"""
+    cfg = GENERIC_CFG
+    fake = mock.Mock()
+    fake.ok = False
+    fake.status_code = 400
+    fake.json.return_value = {"error": "实重必须大于 0"}
+    with mock.patch("adapters.generic.requests.Session.request", return_value=fake):
+        adapter = GenericHttpAdapter(cfg)
+        with pytest.raises(QuoteError) as ei:
+            adapter.quote({"destCode": "US", "pcs": 1, "actual": "0", "volcbm": "0.1"})
+    assert "实重必须大于 0" in str(ei.value)
+
+
+def test_generic_adapter_login_auth():
+    cfg = {
+        "id": "other", "label": "其他系统", "type": "generic_http", "base_url": "https://example.invalid",
+        "auth": {"type": "login", "login_url": "/login", "login_method": "POST",
+                 "login_body": {"u": "{username}", "p": "{password}"},
+                 "username": "acc", "password": "pw", "login_token_path": "data.token",
+                 "header": "Authorization", "prefix": "Bearer "},
+        "quote": {"url": "/quote", "method": "POST", "body": {"dest": "{destCode}"},
+                  "list_path": "data.list", "exception_field": "err",
+                  "mapping": {"productName": "name", "totalChargeStandard": "price.total"}},
+    }
+    login_resp = mock.Mock()
+    login_resp.json.return_value = {"code": 0, "data": {"token": "T123"}}
+    quote_resp = mock.Mock()
+    quote_resp.json.return_value = {"data": {"list": [{"name": "渠道A", "price": {"total": 100.0}, "err": ""}]}}
+    with mock.patch("adapters.generic.requests.Session.request", side_effect=[login_resp, quote_resp]) as m:
+        adapter = GenericHttpAdapter(cfg)
+        items = adapter.quote({"destCode": "US"})
+    assert m.call_count == 2
+    assert m.call_args_list[0].args[1].endswith("/login")
+    assert m.call_args_list[0].kwargs["json"] == {"u": "acc", "p": "pw"}
+    assert m.call_args_list[1].kwargs["headers"]["Authorization"] == "Bearer T123"
+    assert items[0]["productName"] == "渠道A" and items[0]["totalChargeStandard"] == 100.0
+
+
+# ---------- 祺胜·易抵达（itdida）适配器 ----------
+ITDIDA_CFG = {
+    "id": "itdida", "label": "祺胜·易抵达", "type": "itdida", "enabled": True,
+    "base_url": "https://qsh.itdida.com/itdida-api", "subdomain": "qsh",
+    "username": "BGGJ", "password": "pw", "wayTypeList": [0, 2],
+}
+QUERY_PATH = "/itdida-api/flash/price/query"
+
+
+def itdida_single(**over):
+    """合成的易抵达单条报价（queryPriceSingleResult.data，字段与真实推送一致）。"""
+    it = {
+        "id": "A1", "priceNo": "2612250014", "channelName": "美国联邦-6日达", "priceName": "美国联邦-6日达",
+        "carrier": "FEDEX", "channelType": "FEDEX", "countryName": "美国", "departure": "深圳",
+        "description": "14：00截单</br>纺织品加1元/KG", "tags": "同行报价",
+        "chargeableWeight": 10.0, "volumeDivisor": 1000000, "costTime": 39,
+        "freightValue": 600.0, "freightFuelCostsValue": 234.0, "freightFuelCostsRate": 0.39,
+        "freightFuelCostsRateLabel": "39.0000%", "freightConversion": 834.0, "freightFormula": "",
+        "freightUnitPrice": 60.0, "freightOilBearingUnitPrice": 83.4,
+        "totalSurchargeConversion": 79.4, "totalSurchargeStr": "79.4 [RMB]",
+        "summaryConversion": 913.4, "summaryConversionUnitPrice": 91.34,
+        "moneyTotal": 913.4, "exchange": 1.0, "freightCurrency": "RMB", "area": 1,
+        "fees": [{"costName": "运费", "value": 600.0, "fuelValue": 234.0, "total": 834.0},
+                 {"costName": "进口处理费", "value": 79.4, "total": 79.4}],
+        "surchargeNames": ["进口处理费"], "possibleSurchargeNames": ["偏远费"],
+        "success": True, "errorMsg": "", "websocketSessionId": "SID",
+    }
+    it.update(over)
+    return it
+
+
+class FakeResp:
+    def __init__(self, json_data=None, status_code=200, headers=None, text=None):
+        self._json = json_data
+        self.status_code = status_code
+        self.headers = headers or {}
+        self.ok = 200 <= status_code < 300
+        self.text = text if text is not None else (json.dumps(json_data, ensure_ascii=False) if json_data is not None else "")
+
+    def json(self):
+        if self._json is None:
+            raise ValueError("no json")
+        return self._json
+
+
+class FakeWS:
+    """模拟 websocket-client 连接：recv 依次吐出 messages_fn() 生成的推送，之后超时。"""
+
+    def __init__(self, messages_fn):
+        self._messages_fn = messages_fn
+        self._messages = None
+        self.sent = []
+        self.closed = False
+        self.timeout = None
+
+    def send(self, s):
+        self.sent.append(s)
+
+    def recv(self):
+        if self._messages is None:
+            self._messages = list(self._messages_fn())
+        if self._messages:
+            return json.dumps(self._messages.pop(0), ensure_ascii=False)
+        raise websocket.WebSocketTimeoutException("timeout")
+
+    def settimeout(self, t):
+        self.timeout = t
+
+    def close(self):
+        self.closed = True
+
+
+class ItdidaHarness:
+    """把 ItdidaAdapter 的 HTTP / websocket 全部替换成内存假实现，记录请求。"""
+
+    def __init__(self, models, singles, query_responses=None, country=None, login_resp=None):
+        self.models = models
+        self.singles = singles
+        self.query_responses = list(query_responses or [])
+        self.country = country if country is not None else [{"code": "US", "id": "C-US", "nameCn": "美国", "nameEn": "United States"}]
+        self.login_resp = login_resp
+        self.calls = []      # [(url, kwargs)]
+        self.ws = None
+        self.sid = None
+        self.login_count = 0
+        self.adapter = ItdidaAdapter(dict(ITDIDA_CFG))
+        self.adapter._session.post = self._post
+        self.adapter._session.get = self._get
+        self._orig_create = websocket.create_connection
+
+    def _post(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+        if url.endswith("/login"):
+            self.login_count += 1
+            if self.login_resp is not None:
+                return self.login_resp
+            return FakeResp({"data": "TOK-" + str(self.login_count)}, headers={"authorization": "Bearer TOK-" + str(self.login_count)})
+        if url.endswith("/flash/autocomplete/countryFuzzy"):
+            return FakeResp({"data": self.country})
+        if url.endswith("/flash/price/query/session"):
+            self.sid = kwargs["data"]["sessionId"]
+            return FakeResp({"data": "CANCEL-1"})
+        if url.endswith("/flash/price/query"):
+            if self.query_responses:
+                return self.query_responses.pop(0)
+            return FakeResp({"data": [], "statusCode": 200})
+        raise AssertionError("unexpected POST " + url)
+
+    def _get(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+        if url.endswith("/flash/websocket/url"):
+            return FakeResp({"data": "wss://tws.example/ws/endpoint/itdida/"})
+        raise AssertionError("unexpected GET " + url)
+
+    def _messages(self):
+        sid = self.sid
+        msgs = [{"channel": "queryPriceBefore", "data": {"priceModels": self.models, "websocketSessionId": sid}}]
+        for s in self.singles:
+            data = dict(s)
+            data["websocketSessionId"] = sid
+            msgs.append({"channel": "queryPriceSingleResult", "data": data})
+        return msgs
+
+    def __enter__(self):
+        self._patches = [
+            mock.patch("adapters.itdida.websocket.create_connection", side_effect=self._create_ws),
+        ]
+        for p in self._patches:
+            p.start()
+        return self
+
+    def _create_ws(self, url, **kwargs):
+        self.ws_url = url
+        self.ws_kwargs = kwargs
+        self.ws = FakeWS(self._messages)
+        return self.ws
+
+    def __exit__(self, *exc):
+        for p in self._patches:
+            p.stop()
+        return False
+
+    def query_calls(self):
+        return [(u, k) for u, k in self.calls if u.endswith("/flash/price/query")]
+
+
+def test_itdida_digest_algorithm():
+    """d 头算法：md5( md5(body)[2:] + f + md5(body)[2:] + f[3:] + path )，f = md5("/sub|visitor")。"""
+    body = '{"a":1,"b":"中文"}'
+    visitor = "0123456789abcdef0123456789abcdef"
+    u = hashlib.md5(body.encode("utf-8")).hexdigest()
+    f = hashlib.md5(("/qsh|" + visitor).encode("utf-8")).hexdigest()
+    expect = hashlib.md5((u[2:] + f + u[2:] + f[3:] + QUERY_PATH).encode("utf-8")).hexdigest()
+    got = make_digest("qsh", QUERY_PATH, body, visitor)
+    assert got == expect and len(got) == 32
+    # 任一输入变化，摘要都变化
+    assert got != make_digest("qsh", QUERY_PATH, body, "f" * 32)
+    assert got != make_digest("qsh", QUERY_PATH, '{"a":2}', visitor)
+    assert got != make_digest("qsh", "/itdida-api/flash/other", body, visitor)
+
+
+def test_itdida_tab_group():
+    assert tab_group({"carrier": "DHL", "channelName": "香港DHL"}) == "DHL"
+    assert tab_group({"carrier": "FEDEX", "channelName": "美国联邦-6日达"}) == "FEDEX"
+    assert tab_group({"carrier": "HKFED", "channelName": "香港联邦"}) == "FEDEX"
+    assert tab_group({"carrier": "", "channelName": "深圳联邦-代理全区-IE"}) == "FEDEX"
+    assert tab_group({"carrier": "UPS", "channelName": "深圳UPS-6000蓝单-G"}) == "UPS"
+    assert tab_group({"carrier": "海运", "channelName": "美森快船海派"}) == "专线"
+    assert tab_group({"carrier": "OCS", "channelName": "日本OCS"}) == "专线"
+
+
+def test_itdida_clean_remark():
+    assert _clean_remark("a</br>b<br/>c") == "a\nb\nc"
+    assert _clean_remark("") == "" and _clean_remark(None) == ""
+
+
+def test_itdida_map_single_success():
+    row = ItdidaAdapter._map_single(itdida_single())
+    assert row["productId"] == "A1" and row["productName"] == "美国联邦-6日达" and row["productCode"] == "2612250014"
+    assert row["productLargeName"] == "FEDEX" and row["productCategoryName"] == "FEDEX"
+    assert row["destName"] == "美国" and row["chargeUnit"] == "KG"
+    assert row["weig"] == 10.0 and row["divSize"] == 1000000
+    assert row["chargeYf"] == 834.0 and row["chargeYfNoFuel"] == 600.0
+    assert row["fuelCharge"] == 234.0 and row["fuelRate"] == 0.39
+    assert row["otherfeeStandard"] == 79.4 and row["totalChargeStandard"] == 913.4
+    assert row["totalChargeUnitSum"] == 91.34
+    # 附加费明细不含「运费」，只留其他费用
+    assert row["otherfeeList"] == [{"ardedName": "进口处理费", "charge": 79.4, "formula": "", "remark": ""}]
+    assert row["remarkList"] == [{"remark": "14：00截单\n纺织品加1元/KG"}]
+    assert row["zoneSchemeZoneName"] == "1" and row["quoteGroupName"] == "同行报价" and row["standardCur"] == "RMB"
+    # costTime 是查询耗时(ms)，不是时效(天)：aging 必须留空
+    assert row["aging"] is None and row["agingText"] == ""
+    assert row["exception"] == ""
+
+
+def test_itdida_map_single_failure():
+    row = ItdidaAdapter._map_single(itdida_single(success=False, errorMsg="国家和地区[US]无服务"))
+    assert row["exception"] == "国家和地区[US]无服务"
+    row2 = ItdidaAdapter._map_single(itdida_single(success=False, errorMsg=""))
+    assert row2["exception"] == "无报价"
+
+
+def test_itdida_quote_flow_mocked():
+    """完整走一遍：登录 → 目的地 → 会话 → websocket → 查价请求（含 d/i 头）→ 收推送 → 映射。"""
+    models = [
+        {"id": "A1", "channelName": "美国联邦-6日达", "code": "2612250014", "name": "美国联邦-6日达", "enableTime": 1},
+        {"id": "B2", "channelName": "深圳UPS-6000蓝单-G", "code": "P2", "name": "深圳UPS-6000蓝单-G", "enableTime": 1},
+        {"id": "C3", "channelName": "香港DHL红单", "code": "P3", "name": "香港DHL红单", "enableTime": 1},
+        {"id": "D4", "channelName": "美森海派专线", "code": "P4", "name": "美森海派专线", "enableTime": 1},
+    ]
+    singles = [
+        itdida_single(),
+        itdida_single(id="B2", channelName="深圳UPS-6000蓝单-G", priceName="深圳UPS-6000蓝单-G", priceNo="P2",
+                      carrier="UPS", channelType="UPS", summaryConversion=1136.12, summaryConversionUnitPrice=113.61,
+                      totalSurchargeConversion=0, fees=[{"costName": "运费", "value": 1136.12, "total": 1136.12}], area=2),
+        itdida_single(id="C3", channelName="香港DHL红单", priceName="香港DHL红单", priceNo="P3", carrier="DHL",
+                      channelType="DHL", success=False, errorMsg="运费为0", fees=[], summaryConversion=None),
+        itdida_single(id="D4", channelName="美森海派专线", priceName="美森海派专线", priceNo="P4", carrier="海运",
+                      channelType=None, summaryConversion=700.0, summaryConversionUnitPrice=70.0),
+    ]
+    with ItdidaHarness(models, singles) as h:
+        items = h.adapter.quote({"destCode": "US", "destName": "美国", "pcs": 2, "actual": "10", "volcbm": "0.1",
+                                 "packing": "WPX", "productLargeId": None})
+        # 1) 按清单顺序输出，共 4 条
+        assert [x["productName"] for x in items] == ["美国联邦-6日达", "深圳UPS-6000蓝单-G", "香港DHL红单", "美森海派专线"]
+        assert items[2]["exception"] == "运费为0" and items[0]["exception"] == ""
+        # 2) 查价请求体：按单件重量/件数、体积 CBM 折算正方体边长（cm）
+        qc = h.query_calls()
+        assert len(qc) == 1
+        url, kw = qc[0]
+        assert url == "https://qsh.itdida.com/itdida-api/flash/price/query"
+        body_str = kw["data"].decode("utf-8")
+        body = json.loads(body_str)
+        assert body["weight"] == 5.0 and body["pieceCount"] == 2 and body["packageType"] == 1
+        assert body["wayTypeList"] == [0, 2] and body["searchType"] == 2
+        side = round((0.1 * 1_000_000 / 2) ** (1 / 3), 2)
+        assert body["unitModelList"] == [{"weight": 5.0, "length": side, "width": side, "height": side, "stackable": False}]
+        assert body["toCustomer"]["countryCode"] == "US" and body["toCustomer"]["_countryModel"]["code"] == "US"
+        assert body["websocketSessionId"] == h.sid and body["cancelToken"] == "CANCEL-1"
+        assert body["websocketToken"] == h.adapter._ws_token
+        # 3) 摘要头 d/i + 鉴权头 + w 头
+        hd = kw["headers"]
+        assert hd["d"] == make_digest("qsh", QUERY_PATH, body_str, h.adapter._visitor)
+        assert hd["i"] == h.adapter._visitor and hd["w"] == h.adapter._ws_token
+        assert hd["Authorization"] == "Bearer TOK-1" and hd["Content-Type"] == "application/json"
+        # 4) websocket 地址带 w token；连上后发心跳
+        assert h.ws_url == "wss://tws.example/ws/endpoint/itdida/" + h.adapter._ws_token
+        assert json.loads(h.ws.sent[0]) == {"channel": "heartbeat", "data": h.adapter._ws_token}
+        assert h.ws.closed is True
+        # 5) 会话请求带 sessionId，登录响应头 authorization 作为 Bearer token
+        sess = [k for u, k in h.calls if u.endswith("/flash/price/query/session")][0]
+        assert sess["data"] == {"sessionId": h.sid} and len(h.sid) == 32
+
+
+def test_itdida_quote_missing_single_and_extra_single():
+    """清单里有但没推送结果 → 标记超时异常；清单外的单条结果也保留。"""
+    models = [{"id": "A1", "channelName": "美国联邦-6日达"}, {"id": "B2", "channelName": "乙"}]
+    singles = [
+        itdida_single(),
+        itdida_single(id="X9", channelName="清单外渠道", summaryConversion=500.0),
+    ]
+    cfg = dict(ITDIDA_CFG, ws_timeout=0.3)
+    with ItdidaHarness(models, singles) as h:
+        h.adapter = ItdidaAdapter(cfg)
+        h.adapter._session.post = h._post
+        h.adapter._session.get = h._get
+        items = h.adapter.quote({"destCode": "US", "pcs": 1, "actual": "10", "volcbm": "0.1"})
+    by_name = {x["productName"]: x for x in items}
+    assert set(by_name) == {"美国联邦-6日达", "乙", "清单外渠道"}
+    assert by_name["美国联邦-6日达"]["exception"] == ""
+    assert by_name["乙"]["exception"] == "未返回报价（超时）"
+    assert by_name["清单外渠道"]["totalChargeStandard"] == 500.0
+
+
+def test_itdida_quote_tab_filter():
+    models = [
+        {"id": "A1", "channelName": "美国联邦-6日达"},
+        {"id": "B2", "channelName": "深圳UPS-6000蓝单-G"},
+        {"id": "C3", "channelName": "香港DHL红单"},
+        {"id": "D4", "channelName": "美森海派专线"},
+    ]
+    singles = [
+        itdida_single(),
+        itdida_single(id="B2", channelName="深圳UPS-6000蓝单-G", carrier="UPS", channelType="UPS"),
+        itdida_single(id="C3", channelName="香港DHL红单", carrier="DHL", channelType="DHL"),
+        itdida_single(id="D4", channelName="美森海派专线", carrier="海运", channelType=None),
+    ]
+    for plid, expect in [(None, 4), (1559, ["香港DHL红单"]), (1560, ["美国联邦-6日达"]),
+                         (1561, ["深圳UPS-6000蓝单-G"]), (1469, ["美森海派专线"]), (9999, 4)]:
+        with ItdidaHarness(models, singles) as h:
+            items = h.adapter.quote({"destCode": "US", "pcs": 1, "actual": "10", "volcbm": "0.1", "productLargeId": plid})
+        if isinstance(expect, int):
+            assert len(items) == expect
+        else:
+            assert [x["productName"] for x in items] == expect
+
+
+def test_itdida_quote_validations(monkeypatch):
+    monkeypatch.delenv("ITDIDA_USERNAME", raising=False)
+    monkeypatch.delenv("ITDIDA_PASSWORD", raising=False)
+    cfg = dict(ITDIDA_CFG, username="", password="")
+    adapter = ItdidaAdapter(cfg)
+    with pytest.raises(QuoteError) as ei:
+        adapter.quote({"destCode": "US", "pcs": 1, "actual": "10"})
+    assert "未配置易抵达账号" in str(ei.value)
+
+    adapter = ItdidaAdapter(dict(ITDIDA_CFG))
+    with pytest.raises(QuoteError) as ei:
+        adapter.quote({"pcs": 1, "actual": "10"})
+    assert "需要目的地" in str(ei.value)
+    with pytest.raises(QuoteError) as ei:
+        adapter.quote({"destCode": "US", "pcs": 1, "actual": "0"})
+    assert "实重大于 0" in str(ei.value)
+
+
+def test_itdida_login_failure_and_country_not_found():
+    bad_login = FakeResp({"data": None, "msg": "用户名或密码错误"}, status_code=200)
+    with ItdidaHarness([], [], login_resp=bad_login) as h:
+        with pytest.raises(QuoteError) as ei:
+            h.adapter.quote({"destCode": "US", "pcs": 1, "actual": "10"})
+    assert "易抵达登录失败" in str(ei.value) and "用户名或密码错误" in str(ei.value)
+
+    with ItdidaHarness([], [], country=[]) as h:
+        with pytest.raises(QuoteError) as ei:
+            h.adapter.quote({"destCode": "ZZ", "destName": "不存在国", "pcs": 1, "actual": "10"})
+    assert "未找到目的地" in str(ei.value)
+
+
+def test_itdida_403_relogin_and_500_rate_limit_retry():
+    models = [{"id": "A1", "channelName": "美国联邦-6日达"}]
+    singles = [itdida_single()]
+    # 403 → 重新登录 + 换 visitor 重算 d 头，重试成功
+    with ItdidaHarness(models, singles, query_responses=[
+        FakeResp(status_code=403, text='{"data":"无权访问"}'),
+        FakeResp({"data": [], "statusCode": 200}),
+    ]) as h:
+        old_visitor = h.adapter._visitor
+        items = h.adapter.quote({"destCode": "US", "pcs": 1, "actual": "10"})
+        qc = h.query_calls()
+        assert len(qc) == 2 and h.login_count == 2
+        assert h.adapter._visitor != old_visitor
+        assert qc[0][1]["headers"]["i"] == old_visitor
+        assert qc[1][1]["headers"]["i"] == h.adapter._visitor
+        assert qc[1][1]["headers"]["d"] == make_digest("qsh", QUERY_PATH, qc[1][1]["data"].decode("utf-8"), h.adapter._visitor)
+        assert items[0]["exception"] == ""
+    # 500 请求过于频繁 → 等待后重试成功
+    with ItdidaHarness(models, singles, query_responses=[
+        FakeResp(status_code=500, text='{"statusCode":500,"data":"请求过于频繁，请稍后再试"}'),
+        FakeResp({"data": [], "statusCode": 200}),
+    ]) as h, mock.patch("adapters.itdida.time.sleep") as sl:
+        items = h.adapter.quote({"destCode": "US", "pcs": 1, "actual": "10"})
+        assert len(h.query_calls()) == 2 and sl.call_count == 1
+        assert items[0]["exception"] == ""
+    # 其他错误直接抛 QuoteError
+    with ItdidaHarness(models, singles, query_responses=[FakeResp(status_code=400, text='{"data":"参数错误"}')]) as h:
+        with pytest.raises(QuoteError) as ei:
+            h.adapter.quote({"destCode": "US", "pcs": 1, "actual": "10"})
+    assert "HTTP 400" in str(ei.value) and "参数错误" in str(ei.value)
+
+
+def test_itdida_normalize_and_score():
+    rows = [
+        ItdidaAdapter._map_single(itdida_single()),
+        ItdidaAdapter._map_single(itdida_single(id="B2", channelName="深圳UPS-6000蓝单-G", carrier="UPS",
+                                                 summaryConversion=1136.12, totalSurchargeConversion=0,
+                                                 fees=[{"costName": "运费", "value": 1136.12, "total": 1136.12}])),
+    ]
+    qs = [normalize_quote(r, "itdida", "祺胜·易抵达") for r in rows]
+    assert all(q["exception"] == "" for q in qs)
+    assert qs[0]["system"] == "itdida" and qs[0]["systemLabel"] == "祺胜·易抵达"
+    assert qs[0]["aging"] is None and qs[0]["agingText"] == ""
+    agg = score_quotes(qs)
+    assert agg["minTotal"] == 913.4 and agg["minAging"] is None
+    first = qs[0]
+    assert first["isLowestTotal"] is True and first["isBestScore"] is True
+    assert first["feeScore"] == 100 and first["agingScore"] == 60 and first["score"] == 96.0
+    assert qs[1]["feeScore"] == 100  # 附加费为 0
+    assert qs[1]["priceScore"] == round(100 * 913.4 / 1136.12, 1)
+
+
+# ---------- HTTP 接口 ----------
+def test_api_systems():
+    r = client.get("/api/systems")
+    assert r.status_code == 200
+    systems = r.json()["systems"]
+    assert [s["id"] for s in systems] == ["kld", "itdida"]
+    labels = {s["id"]: s["label"] for s in systems}
+    assert labels["kld"] == "凯利德·跨境Q5" and labels["itdida"] == "祺胜·易抵达"
+    assert all(s["enabled"] for s in systems)
+
+
+def test_api_index_page():
+    r = client.get("/")
+    assert r.status_code == 200 and "报价比价系统" in r.text
+    assert client.get("/static/app.js").status_code == 200
+    assert client.get("/static/style.css").status_code == 200
+
+
+def test_api_quote_merge_mocked():
+    """两个系统同时查询：验证合并、评分、最优标记、异常统计。"""
+    adapters = app_module.load_adapters()
+    kld_adapter = adapters["kld"]
+    itdida_adapter = adapters["itdida"]
+
+    def fake_itdida_quote(req):
+        return [
+            ItdidaAdapter._map_single(itdida_single()),
+            ItdidaAdapter._map_single(itdida_single(id="B2", channelName="深圳UPS-6000蓝单-G", carrier="UPS",
+                                                     summaryConversion=1136.12, totalSurchargeConversion=0,
+                                                     fees=[{"costName": "运费", "value": 1136.12, "total": 1136.12}])),
+            ItdidaAdapter._map_single(itdida_single(id="C3", channelName="香港DHL红单", carrier="DHL",
+                                                     success=False, errorMsg="国家和地区[US]无服务")),
+        ]
+
+    payload = {"systems": ["kld", "itdida"], "productLargeId": None, "destId": US, "destCode": "US",
+               "destName": "美国", "withStatId": 1039, "statCode": "FY", "statName": "福永仓",
+               "pcs": 1, "actual": "10", "volcbm": "0.1", "packing": "WPX", "goodsTypes": ["PH"], "sortType": "PRICE"}
+    with mock.patch.object(kld_adapter, "quote", return_value=kld_items()), \
+            mock.patch.object(itdida_adapter, "quote", side_effect=fake_itdida_quote):
+        r = client.post("/api/quote", json=payload)
+    assert r.status_code == 200
+    d = r.json()
+    assert d["aggregate"]["validCount"] == 5 and d["aggregate"]["totalChannels"] == 8
+    assert d["aggregate"]["minTotal"] == 913.4
+    by_sys = {x["system"]: x for x in d["results"]}
+    assert by_sys["kld"]["ok"] is True and by_sys["kld"]["label"] == "凯利德·跨境Q5"
+    assert by_sys["kld"]["validCount"] == 3 and by_sys["kld"]["totalChannels"] == 5
+    assert by_sys["itdida"]["ok"] is True and by_sys["itdida"]["label"] == "祺胜·易抵达"
+    assert by_sys["itdida"]["validCount"] == 2 and by_sys["itdida"]["totalChannels"] == 3
+    assert by_sys["itdida"]["exceptionSummary"] == [{"reason": "国家和地区[US]无服务", "count": 1}]
+    # 合并后按总价升序：易抵达 913.4 最便宜，成为总价最低 & 综合最优
+    first = d["quotes"][0]
+    assert first["system"] == "itdida" and first["totalChargeStandard"] == 913.4
+    assert first["isLowestTotal"] is True and first["isBestScore"] is True
+    assert first["systemLabel"] == "祺胜·易抵达" and first["agingText"] == ""
+    assert first["score"] == 96.0
+    # 两条 kld 与另一条易抵达按总价穿插排序
+    totals = [q["totalChargeStandard"] for q in d["quotes"]]
+    assert totals == sorted(totals) == [913.4, 1106.26, 1117.44, 1136.12, 1156.57]
+    assert {q["system"] for q in d["quotes"]} == {"kld", "itdida"}
+    assert all(0 < q["score"] <= 100 for q in d["quotes"])
+
+
+def test_api_quote_unknown_system():
+    r = client.post("/api/quote", json={"systems": ["nope"], "destId": US, "pcs": 1, "actual": "10", "volcbm": "0.1"})
+    assert r.status_code == 200
+    d = r.json()
+    assert d["results"][0]["ok"] is False and "未知" in d["results"][0]["error"]
+    assert d["aggregate"]["validCount"] == 0
+
+
+# ---------- 实时接口（不满足条件自动跳过） ----------
+HAS_KLD = bool(os.environ.get("KLD_USERNAME") and os.environ.get("KLD_PASSWORD"))
+HAS_ITDIDA = bool(os.environ.get("ITDIDA_USERNAME") and os.environ.get("ITDIDA_PASSWORD"))
+
+
+@pytest.mark.skipif(not HAS_KLD, reason="未设置 KLD_USERNAME / KLD_PASSWORD，跳过 kld 实时测试")
+def test_kld_live_quote():
+    adapter = create_adapter(get_cfg("kld"))
+    items = adapter.quote({"productLargeId": None, "destId": US, "withStatId": 1039, "pcs": 1,
+                           "actual": "10", "volcbm": "0.1", "packing": "WPX", "goodsTypes": ["PH"], "sortType": "PRICE"})
+    valid = [x for x in items if not (x.get("exception") or "").strip()]
+    assert len(items) == 303 and len(valid) == 58
+    assert valid[0]["productName"] == "香港UPS进口红单Y22"
+
+
+@pytest.mark.skipif(not HAS_ITDIDA, reason="未设置 ITDIDA_USERNAME / ITDIDA_PASSWORD，跳过易抵达实时测试")
+def test_itdida_live_quote():
+    adapter = create_adapter(get_cfg("itdida"))
+    items = adapter.quote({"productLargeId": None, "destCode": "US", "destName": "美国", "pcs": 1,
+                           "actual": "10", "volcbm": "0.1", "packing": "WPX", "goodsTypes": ["PH"]})
+    valid = [x for x in items if not (x.get("exception") or "").strip()]
+    assert len(items) >= 50, f"渠道数异常：{len(items)}"
+    assert len(valid) >= 10, f"有效报价数异常：{len(valid)}"
+    for x in valid:
+        assert x["totalChargeStandard"] > 0 and x["totalChargeUnitSum"] > 0 and x["weig"] > 0
+        assert x["productLargeName"] in {"DHL", "FEDEX", "UPS", "专线"}
+        assert x["aging"] is None and x["agingText"] == ""
+    cheapest = min(valid, key=lambda x: x["totalChargeStandard"])
+    print("\n[易抵达实时] 渠道", len(items), "有效", len(valid), "最低总价", cheapest["totalChargeStandard"],
+          cheapest["productName"])
+
+
+@pytest.mark.skipif(not (HAS_KLD and HAS_ITDIDA),
+                    reason="需要 KLD_USERNAME/KLD_PASSWORD 与 ITDIDA_USERNAME/ITDIDA_PASSWORD，跳过双系统融合实时测试")
+def test_two_systems_live_merge():
+    payload = {"systems": ["kld", "itdida"], "productLargeId": None, "destId": US, "destCode": "US",
+               "destName": "美国", "withStatId": 1039, "statCode": "FY", "statName": "福永仓",
+               "pcs": 1, "actual": "10", "volcbm": "0.1", "packing": "WPX", "goodsTypes": ["PH"], "sortType": "PRICE"}
+    r = client.post("/api/quote", json=payload)
+    assert r.status_code == 200
+    d = r.json()
+    by_sys = {x["system"]: x for x in d["results"]}
+    assert by_sys["kld"]["ok"] is True and by_sys["kld"]["validCount"] == 58
+    assert by_sys["itdida"]["ok"] is True and by_sys["itdida"]["validCount"] >= 10
+    assert d["aggregate"]["validCount"] == by_sys["kld"]["validCount"] + by_sys["itdida"]["validCount"]
+    # 合并结果同时包含两个系统的报价，且统一排序、统一评分
+    systems_in_quotes = {q["system"] for q in d["quotes"]}
+    assert systems_in_quotes == {"kld", "itdida"}
+    totals = [q["totalChargeStandard"] for q in d["quotes"]]
+    assert totals == sorted(totals)
+    assert any(q["isLowestTotal"] for q in d["quotes"])
+    assert any(q["isBestScore"] for q in d["quotes"])
+    print("\n[融合结果] 有效报价", d["aggregate"]["validCount"], "最低总价", d["aggregate"]["minTotal"],
+          "最优:", [(q["systemLabel"], q["productName"], q["totalChargeStandard"], q["score"]) for q in d["quotes"][:3]])

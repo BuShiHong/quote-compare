@@ -1,0 +1,22 @@
+# Render Blueprint：在 Render 控制台选择 New → Blueprint，选这个仓库即可按下面的配置创建服务。
+# 四个账号变量（sync: false）不会写进仓库，创建时在 Render 页面上填写。
+services:
+  - type: web
+    name: quote-compare
+    runtime: python
+    plan: free
+    region: singapore
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/systems
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: KLD_USERNAME
+        sync: false
+      - key: KLD_PASSWORD
+        sync: false
+      - key: ITDIDA_USERNAME
+        sync: false
+      - key: ITDIDA_PASSWORD
+        sync: false

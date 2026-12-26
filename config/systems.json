@@ -1,0 +1,27 @@
+{
+  "systems": [
+    {
+      "id": "kld",
+      "label": "凯利德·跨境Q5",
+      "type": "kld",
+      "enabled": true,
+      "base_url": "https://kld.intelink.net.cn",
+      "company": "10494",
+      "company_id": 10494,
+      "system_code": "MMS.WEB.C",
+      "username": "",
+      "password": ""
+    },
+    {
+      "id": "itdida",
+      "label": "祺胜·易抵达",
+      "type": "itdida",
+      "enabled": true,
+      "base_url": "https://qsh.itdida.com/itdida-api",
+      "subdomain": "qsh",
+      "username": "",
+      "password": "",
+      "wayTypeList": [0, 2]
+    }
+  ]
+}

@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>报价比价系统</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">
+      <b>报价比价系统</b>
+      <span>多物流系统报价查询 · 分类筛选 · 最优推荐</span>
+    </div>
+    <div class="actions">
+      <button class="btn-ghost" id="historyBtn">查询历史</button>
+      <div class="history-panel" id="historyPanel">
+        <div class="hp-head">
+          <span>查询历史</span>
+          <a id="clearHistoryBtn">清除历史</a>
+        </div>
+        <div id="historyList"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="page">
+    <!-- 查询条件 -->
+    <div class="card">
+      <div class="tabs" id="productTabs"></div>
+
+      <div class="form-row">
+        <div class="field">
+          <span class="label">转运仓</span>
+          <select id="statSelect"></select>
+        </div>
+        <div class="field dest" id="destField">
+          <span class="label">目的地</span>
+          <input id="destInput" readonly placeholder="货物目的地国家/FBA仓库">
+          <div class="dest-panel" id="destPanel">
+            <div class="dp-head">
+              <span class="dp-tab active" data-tab="dest">目的地</span>
+              <span class="dp-tab" data-tab="fba">FBA仓库</span>
+              <input class="dp-search" id="destSearch" placeholder="搜索国家/代码/仓库">
+            </div>
+            <div class="dp-body" id="destList"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div class="field">
+          <span class="label">货物包含</span>
+          <select id="packingSelect" title="包装类型"></select>
+          <select id="goodsSelect" title="货物类型"></select>
+        </div>
+        <div class="field">
+          <input type="number" id="pcsInput" min="1" value="1" title="件数">
+          <span class="unit">件</span>
+        </div>
+        <div class="field">
+          <input type="number" id="actualInput" min="0" step="0.01" placeholder="输入实重" title="实重">
+          <span class="unit">KG</span>
+        </div>
+        <div class="field">
+          <input type="number" id="volInput" min="0" step="0.0001" placeholder="输入体积" title="体积">
+          <span class="unit">CBM</span>
+        </div>
+        <button class="btn-plain" id="moreBtn">更多条件</button>
+        <button class="btn-primary" id="quoteBtn">查价</button>
+      </div>
+
+      <div class="more-panel" id="morePanel">
+        <div class="mf"><span class="label">邮编:</span><input id="zipInput" placeholder="邮编"></div>
+        <div class="mf"><span class="label">城市:</span><input id="cityInput" placeholder="城市"></div>
+        <div class="mf"><span class="label">州省:</span><input id="stateInput" placeholder="州省"></div>
+        <div class="mf"><span class="label">地址:</span><input id="addrInput" placeholder="地址"></div>
+        <button class="btn-plain" id="clearMoreBtn">清空</button>
+        <button class="btn-plain" id="confirmMoreBtn">确认</button>
+      </div>
+
+      <div class="systems-row" id="systemsRow"></div>
+    </div>
+
+    <!-- 查询结果 -->
+    <div class="card">
+      <div class="summary">
+        <span class="cond" id="summaryCond">查询条件： —</span>
+        <span class="count" id="summaryCount"></span>
+      </div>
+      <div class="sys-stats" id="sysStats"></div>
+
+      <div class="toolbar">
+        <select id="categoryFilter"><option value="">全部产品类目</option></select>
+        <select id="systemFilter" style="display:none"></select>
+        <input id="keywordInput" placeholder="请输入关键词，按Enter筛选备注">
+        <select id="sortSelect">
+          <option value="PRICE">总价最低</option>
+          <option value="SCORE">综合评分</option>
+          <option value="UNIT">单价最低</option>
+        </select>
+        <span class="spacer"></span>
+        <div class="view-toggle">
+          <span class="active" data-view="loose" id="viewLoose">宽松</span>
+          <span data-view="compact" id="viewCompact">紧凑</span>
+        </div>
+      </div>
+
+      <div id="resultWrap"><div class="empty">请填写查询条件后点击「查价」</div></div>
+    </div>
+  </div>
+
+  <!-- 明细 / 备注 弹窗 -->
+  <div class="modal-mask" id="modalMask">
+    <div class="modal">
+      <h3><span id="modalTitle"></span><span class="close" id="modalClose">✕ 关闭</span></h3>
+      <div id="modalBody"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

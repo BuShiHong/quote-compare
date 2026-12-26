@@ -1,0 +1,193 @@
+# 报价比价系统
+
+仿照「跨境Q5（kld.intelink.net.cn）」报价查询做的多物流系统查价比价工具：Python 后端（FastAPI）+ 原生网页前端，同时实时查询多个物流系统的报价，合并到一张表里按产品类目筛选、按总价/综合评分排序，并自动标出最优报价。
+
+当前已接入两个**实时**数据源，没有离线样本：
+
+| id | 名称 | 类型 | 接口 |
+|---|---|---|---|
+| `kld` | 凯利德·跨境Q5 | `kld`（专用适配器） | https://kld.intelink.net.cn |
+| `itdida` | 祺胜·易抵达 | `itdida`（专用适配器） | https://qsh.itdida.com/itdida-api（登录后走 websocket 推送结果） |
+
+## 功能一览
+
+- **产品页签**：全部产品 / DHL / FEDEX / UPS / 专线（来自 kld 元数据；易抵达按承运商/渠道名归类到同样的四个页签）
+- **查询条件**：转运仓、目的地（232 个国家，A-Z 索引 + 搜索）/ FBA 仓库（714 个，可搜索）、包装类型（WPX/DOC/PAK）、货物类型、件数、实重(KG)、体积(CBM)、更多条件（邮编/城市/州省/地址）
+- **结果区**：查询条件摘要、各系统统计（有效/渠道数 + 异常原因分布）、产品类目筛选、系统筛选、关键词筛选（按备注）、排序（总价最低 / 综合评分 / 单价最低）、宽松/紧凑两种表格视图
+- **最优标记**：`总价最低`（金色）、`综合最优`（绿色）、`单价最低`（蓝色）——在所有已勾选系统的有效报价里统一比较
+- **明细弹窗**：运费（含/不含燃油）、燃油率、燃油费、附加费明细（名称/金额/公式/说明）、运费公式、计费重、材积除数、综合评分拆解
+- **备注弹窗**：显示该渠道的完整备注文本（易抵达的备注是长文本，已把 `</br>` 转成换行）
+- **查询历史**：保存在浏览器 localStorage，点击可恢复条件重新查询，最多 10 条
+- **多数据源对比**：勾选多个系统同时查价，同一张表里对比（每行标注来源系统）；某个系统失败不影响其他系统出结果
+
+## 综合评分规则
+
+```
+综合评分 = 价格分 × 0.8 + 费用透明度分 × 0.1 + 时效分 × 0.1
+- 价格分：100 × 本次最低总价 ÷ 该条总价（总价最低者 = 100）
+- 费用透明度分：附加费为 0 或带有附加费明细 = 100，否则 60
+- 时效分：有时效数据时 100 × 最短时效 ÷ 该条时效；未设置时效 = 60
+```
+
+> 时效分只在映射里提供了 `aging`（数字天数）时参与计算。kld 接口没有时效字段；易抵达接口返回的 `costTime` 是「该渠道本次查询耗时（毫秒）」，不是运输时效，所以两家目前都没有时效数据，时效分均为 60（按「未知」计）。页面上时效列显示「未设置时效」。
+
+## 运行方法
+
+环境：Python 3.10+（本机 3.14），依赖：fastapi、uvicorn、requests、pydantic、websocket-client（本机已安装）。
+
+```bash
+cd D:/杂任务/报价比价系统
+
+# 两个系统的账号密码用环境变量传入，避免写进文件
+# Windows PowerShell：$env:KLD_USERNAME="你的账号"; $env:KLD_PASSWORD="你的密码"; $env:ITDIDA_USERNAME="你的账号"; $env:ITDIDA_PASSWORD="你的密码"
+KLD_USERNAME=... KLD_PASSWORD=... ITDIDA_USERNAME=... ITDIDA_PASSWORD=... python -m uvicorn app:app --host 127.0.0.1 --port 8010
+```
+
+然后浏览器打开 <http://127.0.0.1:8010/>。
+
+- 不设置某家的环境变量也可以启动：那一家在查价时会报「未配置 … 账号」，另一家不受影响。
+- 也可以直接在 `config/systems.json` 的对应项里填 `username` / `password`（明文，注意保管）。
+- 易抵达是 websocket 推送结果的异步查价，一次查价约 5 秒（97 个渠道全部返回后才结束）；短时间连续查询可能被对方限流（HTTP 500「请求过于频繁」），适配器会自动等待后重试（最多 3 次）。
+
+运行测试：
+
+```bash
+# 纯离线（合成数据 + mock）：实时用例会自动跳过
+python -m pytest tests -q
+
+# 带上实时用例（kld 需要 KLD_USERNAME/KLD_PASSWORD；易抵达需要 ITDIDA_USERNAME/ITDIDA_PASSWORD；双系统融合需要四个都有）
+KLD_USERNAME=... KLD_PASSWORD=... ITDIDA_USERNAME=... ITDIDA_PASSWORD=... python -m pytest tests -q
+```
+
+## 部署到网上（Render，让别人直接打开网址用）
+
+仓库自带 `render.yaml`（Render Blueprint）和 `Dockerfile`，不需要改代码：
+
+1. 用 GitHub 账号登录 <https://render.com>（免费，无需信用卡）。
+2. 点下面的按钮（或在 Render 控制台选 **New → Blueprint**，选择 `quote-compare` 仓库）：
+
+   [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/BuShiHong/quote-compare)
+
+3. Render 会按 `render.yaml` 创建免费 Web 服务（新加坡区域），并让你填写 4 个环境变量（`sync: false`，不会存进仓库）：
+   - `KLD_USERNAME` / `KLD_PASSWORD`：凯利德·跨境Q5 账号
+   - `ITDIDA_USERNAME` / `ITDIDA_PASSWORD`：祺胜·易抵达 账号
+4. 点 **Apply / Deploy**，等 1~2 分钟构建完成，Render 会给一个 `https://quote-compare-xxxx.onrender.com` 的公网网址，任何人打开就能查价比价。
+
+注意：
+
+- **账号是共享的**：公网网址上的每一次查价都用你在 Render 里配置的两个系统账号实时请求对方接口。网址发给谁，谁就能用你的账号查价（对方系统可能看到同一账号的查询频率）。
+- **免费套餐会休眠**：15 分钟没人访问后服务会休眠，下次打开要等约 1 分钟冷启动；查价本身约 4~8 秒。
+- 对方的物流系统可能对境外机房 IP 有限制；如果部署后某一栏报登录/网络错误，看 Render 的 Logs 排查。
+- 不想公开网址时，Render 控制台里可以暂停或删除服务；想换账号直接改环境变量后重新部署即可。
+
+用 Docker 自己部署到任意服务器：
+
+```bash
+docker build -t quote-compare .
+docker run -d -p 8010:8010 \
+  -e KLD_USERNAME=... -e KLD_PASSWORD=... \
+  -e ITDIDA_USERNAME=... -e ITDIDA_PASSWORD=... \
+  quote-compare
+```
+
+## 数据来源说明
+
+### 1. 凯利德·跨境Q5（实时，type = kld）
+
+`adapters/kld.py` 用纯 Python 实现了原站的全部鉴权与查价接口（算法从前端 JS 还原）：
+
+- 登录：`POST /usr/user/login/passwd`（`passwd` = base64(密码)）→ `data.token`
+- 会员登录：`POST /mms/member/login` → 取 `membershipId`、`salesUserId`、`saleStatId`
+- 请求头：`token`（base64 JSON 再字符替换）、`sign`（排序拼接 → base64 → 拼密钥 → MD5 大写）、`version`、`locale`
+- 查价：`POST /prd/quote/v2/product`，美国 1 件 10KG 0.1CBM 返回 303 条渠道，其中 `exception` 为空的 58 条为有效报价
+- 元数据：产品大类 `/prd/productLarge/guest/limit`、目的地/FBA `/prd/productLarge/guest/0/noisolate/details`、仓库 `/org/stat/calltable`
+- 元数据会缓存到 `data/meta/kld_meta.json`（12 小时有效，接口失败时回退到本地缓存）
+
+### 2. 祺胜·易抵达（实时，type = itdida）
+
+`adapters/itdida.py` 从前端 JS 和抓包还原了整套流程（`https://qsh.itdida.com/itdida-flash/desktop/price-query`）：
+
+1. **登录**：`POST {base}/login`（表单 `username` / `password`）→ 响应头 `authorization` 即 JWT，后续请求带 `Authorization: Bearer <token>`（6 小时内复用，过期/403 时自动重登）
+2. **客户端令牌**：每个请求带请求头 `w` = 客户端随机 32 位 hex，同时是 websocket 路径令牌
+3. **websocket**：`GET {base}/flash/websocket/url` 取 wss 地址，拼上 `/<w>` 连接，连上后发 `{"channel":"heartbeat","data":"<w>"}` 保活
+4. **创建会话**：`POST {base}/flash/price/query/session`（表单 `sessionId` = 随机 32 位 hex）→ `data` 即 `cancelToken`
+5. **发起查价**：`POST {base}/flash/price/query`（JSON，含 `websocketSessionId` / `websocketToken` / `cancelToken`），响应本身 `data` 为空，结果经 websocket 推送：
+   - `channel=queryPriceBefore`：`data.priceModels` 为本次要查的渠道清单（id / channelName / code）
+   - `channel=queryPriceSingleResult`：每个渠道一条报价，`data.id` 对应渠道 id；`success=false` 时 `errorMsg` 是原因（如「国家和地区[US]无服务」「运费为0」）；收到条数 == 清单条数即完成
+6. **防篡改摘要头**（缺了会 403「无权访问」）：
+   - `i` = visitor（32 位 hex）
+   - `d = md5( md5(body)[2:] + f + md5(body)[2:] + f[3:] + path )`，其中 `f = md5("/" + subdomain + "|" + visitor)`，`path = /itdida-api/flash/price/query`，`body` 是发出去的 JSON 原串（无空格）
+7. **请求参数**：目的地通过 `POST {base}/flash/autocomplete/countryFuzzy`（`{"query":"US"}` 或 `{"query":"美国"}`）查出国家模型；包裹类型 DOC=0 / WPX=1 / PAK=2；物流方式 `wayTypeList` 默认 `[0, 2]`（快递 + 专线）；`weight` 是**单件重量**，`pieceCount` 是件数，`unitModelList` 是单件尺寸（cm）
+8. **字段映射**：`channelName→productName`、`priceNo→productCode`、`carrier→productCategoryName`、`chargeableWeight→weig`、`volumeDivisor→divSize`、`freightConversion→chargeYf`、`freightValue→chargeYfNoFuel`、`freightFuelCostsValue→fuelCharge`、`freightFuelCostsRate→fuelRate`、`totalSurchargeConversion→otherfeeStandard`、`summaryConversion→totalChargeStandard`、`summaryConversionUnitPrice→totalChargeUnitSum`、`area→zoneSchemeZoneName`、`tags→quoteGroupName`、`freightCurrency→standardCur`、`description→remarkList`；`fees` 里除「运费」以外的费用项 → `otherfeeList`
+9. **页签归类**：`carrier`/渠道名含 DHL → DHL；FEDEX / HKFED / 联邦 → FEDEX；UPS → UPS；其余（海运、OCS、专线等）→ 专线。与 kld 的页签 ID 对齐（1559/1560/1561/1469）
+10. 实测（美国，1 件 10KG 0.1CBM，WPX）：97 个渠道，约 30 条有效报价，最低「美国联邦-6日达」总价 913.4 元（单价 91.34）
+
+**已知近似**：易抵达按「单件长宽高」计抛，而本系统的查询条件只有总体积（CBM）。适配器把每件体积折算成正方体边长（`边长 = (体积cm³ ÷ 件数)^(1/3)`，保留 2 位小数）填进 `unitModelList`，单件重量 = 实重 ÷ 件数。所以计费重/总价与在易抵达页面手填「100×100×10」这类长条尺寸会略有差异；按正方体算的计费重通常不小于真实尺寸，属于偏保守的估算。
+
+### 3. 接入其他物流系统（type = generic_http）
+
+**只需要在 `config/systems.json` 的 `systems` 数组里加一个 `generic_http` 配置**（完整模板见 `config/systems.example.json` 里的 `other_sys`），把 `enabled` 设为 `true` 重启服务即可。
+
+配置字段：
+
+| 字段 | 说明 |
+|---|---|
+| `base_url` | 对方系统根地址 |
+| `auth.type` | `none` 不鉴权；`bearer` 固定 token；`header` 固定请求头；`login` 账号密码登录换 token（`login_url`/`login_body`/`login_token_path`/`header`/`prefix`/`username`/`password`） |
+| `quote.url` / `quote.method` | 查价接口路径与方法 |
+| `quote.body` | 请求体模板，占位符 `{destCode}` `{destName}` `{destId}` `{actual}` `{volcbm}` `{pcs}` `{goodsType}` `{productLargeId}` `{reZip}` `{reCity}` `{reState}` `{reAddr}` `{reWhCode}` `{withStatId}`；整值占位符保留原类型（数字仍是数字） |
+| `quote.list_path` | 报价数组在响应里的路径（点号路径，如 `data.list`） |
+| `quote.exception_field` | 异常原因字段名（为空表示都有效） |
+| `quote.unavailable_list_path` / `unavailable_reason_field` / `unavailable_name_field` | 可选：把「不可用渠道数组」折算成异常条目 |
+| `quote.mapping` | 我方统一字段 ← 对方字段路径；以 `$` 开头表示从响应根对象取值（如 `$query.countryName`） |
+| `quote.otherfee_mapping` | 附加费明细字段重映射（我方字段 ← 对方字段路径） |
+| `quote.tab_filter` | 页签过滤：`fields` 参与匹配的字段 + `by_product_large_id`（页签 ID → 关键词列表） |
+| `meta` | 下拉选项数据（产品大类/转运仓/目的地/FBA 仓库/货物类型/包装类型），不填则用空列表 + 默认 PH/WPX |
+
+**最简单的提供方式**：在浏览器里打开对方系统，按 F12 → Network，把一次「登录」请求和一次「查价」请求的 **请求 URL、请求头、请求体、响应 JSON 样例** 复制出来发给我，我就能照着填好 `generic_http` 配置（如果像易抵达这样是 websocket 推送或带签名头，就需要单独写专用适配器）。注意不要提供验证码类登录（需人工拖动拼图的登录方式无法自动化）。
+
+## 接口说明（本系统后端）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/systems` | 已配置的数据来源列表（kld、itdida） |
+| GET | `/api/meta?system=kld` | 下拉选项数据（产品大类/转运仓/目的地/FBA 仓库/货物类型/包装类型）；页面只用 kld 的元数据，易抵达用 `destCode`/`destName` 查目的地 |
+| POST | `/api/quote` | 查价。请求体：`{systems:["kld","itdida"], productLargeId, destId, destCode, destName, withStatId, statCode, statName, pcs, actual, volcbm, packing, goodsTypes, reZip, reCity, reState, reAddr, sortType}`；返回每个系统的 `results`（含异常统计）+ 合并后的 `quotes`（带评分与最优标记）+ `aggregate` |
+
+`systems` 不传或传空数组时不查任何系统。查易抵达时目的地用 `destCode`/`destName`（如 `US` / `美国`），kld 用 `destId`/`withStatId`。
+
+## 目录结构
+
+```
+报价比价系统/
+├── app.py                  # FastAPI 后端（接口 + 静态页面托管）
+├── requirements.txt        # 运行依赖（requirements-dev.txt 另含 pytest）
+├── Dockerfile              # 容器镜像（监听 $PORT，本地默认 8010）
+├── render.yaml             # Render Blueprint（一键部署到 Render）
+├── adapters/
+│   ├── base.py             # 适配器基类、字段归一化、评分、排序
+│   ├── kld.py              # 跨境Q5 实时接口适配器（含 sign/token 算法）
+│   ├── itdida.py           # 祺胜·易抵达 实时接口适配器（含 websocket 推送、摘要头算法）
+│   ├── generic.py          # 通用 HTTP 适配器（配置驱动，接入其他系统用）
+│   └── __init__.py         # 适配器注册：kld / itdida / generic_http
+├── config/
+│   ├── systems.json        # 数据来源配置（kld + itdida；账号密码留空，用环境变量）
+│   └── systems.example.json# 各字段说明 + 其他系统模板
+├── data/
+│   └── meta/kld_meta.json  # 产品大类/仓库/目的地/FBA 仓库元数据缓存
+├── static/
+│   └── index.html / app.js / style.css
+├── docs/
+│   └── 融合结果_kld_itdida.png  # 页面效果截图（美国 1 件 10KG 0.1CBM 双系统融合结果）
+└── tests/test_api.py       # 离线用例（合成数据 + mock）+ 实时用例（自动跳过条件）
+```
+
+## 已知限制
+
+- 两家接口目前都没有可用的「参考时效」字段，页面显示「未设置时效」，时效分统一按 60 计。
+- 易抵达按单件长宽高计抛，本系统只有总体积，用正方体近似（见上文），计费重可能比实际长条尺寸略大。
+- 易抵达有频控（短时间连续查价会返回「请求过于频繁」），适配器自动等待重试；一次查价约 5 秒，两个系统并行/顺序查询时页面等待时间约 6~8 秒。
+- 易抵达的查价会话/令牌只在内存中，服务重启后重新登录；账号密码只从环境变量或本地配置文件读取，不会写入代码。
+- kld 实时接口依赖对方系统可用性和账号状态。
+- 货物类型代码中只有「普货 = PH」是实测确认的；易抵达接口不区分货物类型（传了也不影响结果），其余代码来自 kld 响应中的 `usableGoodsTypes` 字段推断，使用前建议在页面上试查一次确认。
+- 「更多条件」四项（邮编/城市/州省/地址）会原样传给 kld 接口；易抵达接口暂未使用这四项（只按国家查价）。

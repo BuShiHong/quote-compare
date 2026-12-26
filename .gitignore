@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# 本地密钥 / 环境变量
+.env
+.env.*
+
+# 运行时缓存（首次查价时自动重新生成）
+data/meta/*.json
+
+# 工具临时文件
+.playwright-mcp/
+*.log
+.DS_Store
+Thumbs.db
+
+# 旧版页面截图（kld + 物流报账 时期，已过时，不提交）
+docs/融合结果_全部产品.png

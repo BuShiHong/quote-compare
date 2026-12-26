@@ -1,0 +1,15 @@
+.git
+.gitignore
+.pytest_cache
+__pycache__
+**/__pycache__
+*.pyc
+.venv
+venv
+.env
+.env.*
+data/meta/*.json
+docs
+tests
+.playwright-mcp
+*.log
