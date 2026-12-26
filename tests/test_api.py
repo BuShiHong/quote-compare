@@ -318,6 +318,8 @@ ITDIDA_CFG = {
     "username": "BGGJ", "password": "pw", "wayTypeList": [0, 2],
 }
 QUERY_PATH = "/itdida-api/flash/price/query"
+# 登录成功时易抵达返回的是三段式 JWT
+JWT_PREFIX = "eyJhbGciOiJIUzI1NiJ9.eyJ0b2siOiIxIn0."
 
 
 def itdida_single(**over):
@@ -407,7 +409,8 @@ class ItdidaHarness:
             self.login_count += 1
             if self.login_resp is not None:
                 return self.login_resp
-            return FakeResp({"data": "TOK-" + str(self.login_count)}, headers={"authorization": "Bearer TOK-" + str(self.login_count)})
+            tok = JWT_PREFIX + "sig" + str(self.login_count)
+            return FakeResp({"data": tok}, headers={"authorization": "Bearer " + tok})
         if url.endswith("/flash/autocomplete/countryFuzzy"):
             return FakeResp({"data": self.country})
         if url.endswith("/flash/price/query/session"):
@@ -555,7 +558,7 @@ def test_itdida_quote_flow_mocked():
         hd = kw["headers"]
         assert hd["d"] == make_digest("qsh", QUERY_PATH, body_str, h.adapter._visitor)
         assert hd["i"] == h.adapter._visitor and hd["w"] == h.adapter._ws_token
-        assert hd["Authorization"] == "Bearer TOK-1" and hd["Content-Type"] == "application/json"
+        assert hd["Authorization"] == "Bearer " + JWT_PREFIX + "sig1" and hd["Content-Type"] == "application/json"
         # 4) websocket 地址带 w token；连上后发心跳
         assert h.ws_url == "wss://tws.example/ws/endpoint/itdida/" + h.adapter._ws_token
         assert json.loads(h.ws.sent[0]) == {"channel": "heartbeat", "data": h.adapter._ws_token}
@@ -632,6 +635,21 @@ def test_itdida_login_failure_and_country_not_found():
         with pytest.raises(QuoteError) as ei:
             h.adapter.quote({"destCode": "US", "pcs": 1, "actual": "10"})
     assert "易抵达登录失败" in str(ei.value) and "用户名或密码错误" in str(ei.value)
+
+    # 登录失败时对方在 data 里返回中文错误文案（没有 authorization 头）：不能把它当 token 放进 Authorization 头
+    bad_login2 = FakeResp({"data": "用户名或密码错误", "statusCode": 500, "success": False}, status_code=200)
+    with ItdidaHarness([], [], login_resp=bad_login2) as h:
+        with pytest.raises(QuoteError) as ei:
+            h.adapter.quote({"destCode": "US", "pcs": 1, "actual": "10"})
+        assert h.adapter._token is None
+    assert str(ei.value) == "易抵达登录失败：用户名或密码错误"
+
+    # authorization 头存在但不是 JWT 也视为失败
+    bad_login3 = FakeResp({"data": "账号已停用"}, status_code=200, headers={"authorization": "账号已停用"})
+    with ItdidaHarness([], [], login_resp=bad_login3) as h:
+        with pytest.raises(QuoteError) as ei:
+            h.adapter.quote({"destCode": "US", "pcs": 1, "actual": "10"})
+    assert "易抵达登录失败" in str(ei.value)
 
     with ItdidaHarness([], [], country=[]) as h:
         with pytest.raises(QuoteError) as ei:

@@ -47,6 +47,11 @@ def md5_hex(s: str) -> str:
     return hashlib.md5(s.encode("utf-8")).hexdigest()
 
 
+def is_jwt(tok: str) -> bool:
+    """登录成功时 token 是三段 base64url 的 JWT；登录失败时对方 data 里是中文错误文案。"""
+    return bool(re.fullmatch(r"[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+", tok or ""))
+
+
 def make_digest(subdomain: str, path: str, body_str: str, visitor: str) -> str:
     """前端 checksum 拦截器的摘要算法（d 头）。"""
     u = md5_hex(body_str)
@@ -121,18 +126,21 @@ class ItdidaAdapter(BaseAdapter):
         except Exception as e:  # noqa: BLE001
             raise QuoteError(f"易抵达登录接口调用失败：{e}")
         tok = (r.headers.get("authorization") or "").strip()
-        if not tok:
+        if tok.lower().startswith("bearer "):
+            tok = tok[7:].strip()
+        if not is_jwt(tok):
             try:
                 j = r.json()
             except ValueError:
                 j = {}
             data = j.get("data")
-            if isinstance(data, str) and data:
-                tok = data
+            cand = data.strip() if isinstance(data, str) else ""
+            if is_jwt(cand):
+                tok = cand
             else:
-                raise QuoteError(f"易抵达登录失败：{j.get('msg') or j.get('message') or j.get('data') or ('HTTP ' + str(r.status_code))}")
-        if tok.lower().startswith("bearer "):
-            tok = tok[7:]
+                # 登录失败时对方返回 {"data": "用户名或密码错误", ...}，不能把错误文案当成 token 放进 Authorization 头
+                msg = j.get("msg") or j.get("message") or cand or (str(j) if j else None) or ("HTTP " + str(r.status_code))
+                raise QuoteError(f"易抵达登录失败：{msg}")
         self._token = tok
         self._token_ts = time.time()
 
