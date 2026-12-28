@@ -74,6 +74,16 @@
       "base_url": "http://47.115.225.86:21000",
       "username": "",
       "password": ""
+    },
+    {
+      "id": "junhui",
+      "label": "均辉",
+      "type": "junhui",
+      "enabled": true,
+      "base_url": "https://www.hecny.cc",
+      "username": "",
+      "password": "",
+      "vol_divisor": 6000
     }
   ]
 }

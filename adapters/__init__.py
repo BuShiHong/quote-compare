@@ -6,12 +6,14 @@ from .kld import KldAdapter
 from .generic import GenericHttpAdapter
 from .itdida import ItdidaAdapter
 from .kuajingv5 import KuajingV5Adapter
+from .junhui import JunhuiAdapter
 
 ADAPTER_TYPES = {
     "kld": KldAdapter,
     "generic_http": GenericHttpAdapter,
     "itdida": ItdidaAdapter,
     "kuajingv5": KuajingV5Adapter,
+    "junhui": JunhuiAdapter,
 }
 
 

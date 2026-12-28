@@ -719,11 +719,11 @@ def test_api_systems():
     r = client.get("/api/systems")
     assert r.status_code == 200
     systems = r.json()["systems"]
-    assert [s["id"] for s in systems] == ["kld", "itdida", "guanyu", "lkl", "dtd", "hangyu", "yht"]
+    assert [s["id"] for s in systems] == ["kld", "itdida", "guanyu", "lkl", "dtd", "hangyu", "yht", "junhui"]
     labels = {s["id"]: s["label"] for s in systems}
     assert labels["kld"] == "凯利德·跨境Q5" and labels["itdida"] == "祺胜·易抵达"
     assert labels["guanyu"] == "冠誉" and labels["lkl"] == "乐凯龙" and labels["dtd"] == "鼎泰达"
-    assert labels["hangyu"] == "航宇" and labels["yht"] == "永恒泰"
+    assert labels["hangyu"] == "航宇" and labels["yht"] == "永恒泰" and labels["junhui"] == "均辉"
     assert all(s["enabled"] for s in systems)
 
 
@@ -747,10 +747,10 @@ def test_load_config_merges_local_credentials(tmp_path, monkeypatch):
     assert by_id["guanyu"]["label"] == "冠誉" and by_id["guanyu"]["base_url"] == "https://gyqq.itdida.com/itdida-api"
     assert by_id["kld"]["username"] == ""
     # 不在 systems.json 里的 id 被忽略，不会以「无 type 的系统」出现在页面上
-    assert "extra" not in by_id and [s["id"] for s in cfg["systems"]] == ["kld", "itdida", "guanyu", "lkl", "dtd", "hangyu", "yht"]
+    assert "extra" not in by_id and [s["id"] for s in cfg["systems"]] == ["kld", "itdida", "guanyu", "lkl", "dtd", "hangyu", "yht", "junhui"]
     # 没有本地文件时与 systems.json 完全一致
     monkeypatch.setattr(app_module, "LOCAL_CONFIG_PATH", tmp_path / "nope.json")
-    assert [s["id"] for s in app_module.load_config()["systems"]] == ["kld", "itdida", "guanyu", "lkl", "dtd", "hangyu", "yht"]
+    assert [s["id"] for s in app_module.load_config()["systems"]] == ["kld", "itdida", "guanyu", "lkl", "dtd", "hangyu", "yht", "junhui"]
 
 
 def test_itdida_multi_instance_origin_and_env(monkeypatch):
@@ -1159,3 +1159,183 @@ def test_yht_live_quote():
     assert len(items) >= 10 and len(valid) >= 10
     cheapest = min(valid, key=lambda x: x["totalChargeStandard"])
     print("\n[永恒泰实时] 渠道", len(items), "有效", len(valid), "最低总价", cheapest["totalChargeStandard"], cheapest["productName"])
+
+
+# ---------- 均辉（hecny.cc，type = junhui）适配器 ----------
+from adapters.junhui import JunhuiAdapter, looks_logged_in, parse_quotes_html  # noqa: E402
+
+JUNHUI_TABLE_HTML = """<!DOCTYPE HTML><html><head><meta charset="utf-8"></head><body>
+<form id="awbList" method="post" action="/straight/straightBestPrice/list.action">
+<div class="mt-20"><table class="table table-border table-bordered table-bg table-sort">
+<thead><tr class="text-c">
+<th width="25">序列</th><th width="70">渠道代码</th><th width="50">渠道名称</th><th width="50">是否换发票</th>
+<th width="50">国家</th><th width="50">重量</th><th width="50">单价</th><th width="50">挂号费</th>
+<th width="50">燃油率%</th><th width="50">排仓费</th><th width="80">旺季/紧急附加费</th><th width="80">费用(含燃油)</th>
+</tr></thead>
+<tbody>
+<tr class="text-c" style="background-color: #e1e1e1;">
+<td>1</td><td>FEDI</td><td>(美西) 香港联邦代理FEDI(IE)报价</td><td>否</td><td>US</td><td>20.0</td>
+<td >55.94</td><td >0.0</td><td >38.25</td><td >0.0</td><td >251.76</td><td >1370.62</td>
+</tr>
+<tr class="text-l" style="display:none"><td colspan="11">说明：
+1、以上价格不包括燃油附加费；&amp; 备注</td></tr>
+<tr class="text-c" style="background-color: #e1e1e1;">
+<td>2</td><td>UPSH</td><td>HK UPSH代理价</td><td>否</td><td>US</td><td>20.0</td>
+<td >141.22</td><td >5.5</td><td >39.0</td><td >1.0</td><td >444.34</td><td >3275.18</td>
+</tr>
+<tr class="text-l" style="display:none"><td colspan="11">特别说明：UPS 渠道</td></tr>
+</tbody></table></div></form>
+<script>document.getElementById("countryPrice").value = "US";</script>
+</body></html>"""
+
+JUNHUI_LOGIN_OK = """<html><body><section class="Hui-article-box"><div id="iframe_box"><iframe src="/welcome.htm"></iframe>
+<input type="hidden" id="business" value="$business"></div></section></body></html>"""
+JUNHUI_LOGIN_PAGE = """<html><body><form action="operlogin" method="post" name="loginForm">
+<input name="name" type="text"><input name="pwd" type="password"></form></body></html>"""
+
+
+def test_junhui_parse_quotes_html():
+    rows = parse_quotes_html(JUNHUI_TABLE_HTML)
+    assert len(rows) == 2
+    r = rows[0]
+    assert r["seq"] == 1 and r["code"] == "FEDI" and r["name"] == "(美西) 香港联邦代理FEDI(IE)报价"
+    assert r["invoice"] == "否" and r["country"] == "US" and r["weight"] == 20.0
+    assert r["unitPrice"] == 55.94 and r["regFee"] == 0.0 and r["fuelRate"] == 38.25
+    assert r["storageFee"] == 0.0 and r["peakFee"] == 251.76 and r["total"] == 1370.62
+    assert r["remark"].startswith("说明：\n1、以上价格不包括燃油附加费；& 备注")
+    r2 = rows[1]
+    assert r2["code"] == "UPSH" and r2["regFee"] == 5.5 and r2["storageFee"] == 1.0 and r2["peakFee"] == 444.34
+    assert r2["total"] == 3275.18 and r2["remark"] == "特别说明：UPS 渠道"
+    # 无数据（表头只有 th）→ 空列表
+    empty = JUNHUI_TABLE_HTML.split("<tbody>")[0] + "<tbody>\n</tbody></table></body></html>"
+    assert parse_quotes_html(empty) == []
+    assert parse_quotes_html("") == []
+
+
+def test_junhui_looks_logged_in():
+    assert looks_logged_in(JUNHUI_LOGIN_OK) is True
+    assert looks_logged_in(JUNHUI_LOGIN_PAGE) is False
+    assert looks_logged_in("") is False
+
+
+def test_junhui_map_row():
+    row = JunhuiAdapter._map_row(parse_quotes_html(JUNHUI_TABLE_HTML)[0], "美国", "包裹")
+    assert row["productId"] == 1 and row["productCode"] == "FEDI"
+    assert row["productLargeName"] == "FEDEX" and row["productCategoryName"] == "FEDI"
+    assert row["destName"] == "US" and row["chargeUnit"] == "KG" and row["weig"] == 20.0
+    # 单价已含燃油：运费 = 55.94 × 20 = 1118.8；附加费 = 旺季 251.76；总费用取页面值
+    assert row["chargeYf"] == 1118.8 and row["fuelRate"] == 38.25 and row["fuelCharge"] is None
+    assert row["otherfeeStandard"] == 251.76
+    assert row["otherfeeList"] == [{"ardedCode": "PEAK", "ardedName": "旺季/紧急附加费", "charge": 251.76,
+                                    "formula": "", "remark": ""}]
+    assert row["totalChargeStandard"] == 1370.62 and row["totalChargeUnitSum"] == 68.53
+    assert row["standardCur"] == "RMB" and row["usableGoodsTypes"] == "包裹"
+    assert row["remarkList"] and row["remarkList"][0].startswith("说明：")
+    assert row["exception"] == "" and row["invoiceSwap"] == "否"
+    row2 = JunhuiAdapter._map_row(parse_quotes_html(JUNHUI_TABLE_HTML)[1], "美国", "包裹")
+    assert row2["productLargeName"] == "UPS"
+    assert row2["otherfeeStandard"] == 5.5 + 1.0 + 444.34
+    assert [f["ardedName"] for f in row2["otherfeeList"]] == ["挂号费", "排仓费", "旺季/紧急附加费"]
+    # 归一化后可直接参与评分
+    nq = normalize_quote(row, "junhui", "均辉")
+    score_quotes([nq])
+    assert nq["systemLabel"] == "均辉" and nq["totalChargeStandard"] == 1370.62 and nq["score"] is not None
+
+
+def test_junhui_quote_flow_mocked(monkeypatch):
+    monkeypatch.setenv("JUNHUI_USERNAME", "SZBG_VIP")
+    monkeypatch.setenv("JUNHUI_PASSWORD", "pw")
+    cfg = get_cfg("junhui")
+    adapter = create_adapter(cfg)
+    assert isinstance(adapter, JunhuiAdapter)
+    assert adapter.base_url == "https://www.hecny.cc" and adapter.username == "SZBG_VIP"
+    calls = []
+
+    def fake_post(url, data=None, headers=None, timeout=None, allow_redirects=True):
+        calls.append((url, data, headers))
+        if url.endswith("/operlogin"):
+            return FakeResp(text=JUNHUI_LOGIN_OK)
+        return FakeResp(text=JUNHUI_TABLE_HTML)
+
+    adapter._session.post = fake_post
+    # 1 件 10KG 0.1CBM：收费重 = max(10, 0.1×1e6/6000=16.67) = 16.67
+    items = adapter.quote({"destCode": "us", "destName": "美国", "pcs": 1, "actual": "10", "volcbm": "0.1",
+                           "packing": "WPX", "productLargeId": None})
+    assert len(items) == 2
+    login_url, login_data, login_hd = calls[0]
+    assert login_url == "https://www.hecny.cc/operlogin"
+    assert login_data == {"name": "SZBG_VIP", "pwd": "pw"}
+    q_url, q_data, q_hd = calls[1]
+    assert q_url == "https://www.hecny.cc/straight/straightBestPrice/list.action"
+    assert q_data == {"countCode": "US", "hawbTypeId": "2", "type": "ALL", "wt": "16.67"}
+    assert q_hd["Referer"] == "https://www.hecny.cc/straight/PriceList.shtml"
+    # 页签过滤
+    for plid, expect in [(1560, ["(美西) 香港联邦代理FEDI(IE)报价"]), (1561, ["HK UPSH代理价"]),
+                         (1559, []), (1469, [])]:
+        got = adapter._apply_tab_filter(items, plid)
+        assert [x["productName"] for x in got] == expect
+    # 文件件 → hawbTypeId=1；已登录不重复登录
+    calls.clear()
+    adapter.quote({"destCode": "US", "actual": "5", "volcbm": "0", "packing": "DOC"})
+    assert len(calls) == 1 and calls[0][1] == {"countCode": "US", "hawbTypeId": "1", "type": "ALL", "wt": "5"}
+
+
+def test_junhui_relogin_and_failures(monkeypatch):
+    monkeypatch.setenv("JUNHUI_USERNAME", "u")
+    monkeypatch.setenv("JUNHUI_PASSWORD", "p")
+    adapter = create_adapter(get_cfg("junhui"))
+    seq = []
+
+    def fake_post(url, data=None, headers=None, timeout=None, allow_redirects=True):
+        seq.append(url.rsplit("/", 1)[-1])
+        if url.endswith("/operlogin"):
+            return FakeResp(text=JUNHUI_LOGIN_OK)
+        # 第一次查价返回登录页（会话过期）→ 重登后第二次正常
+        if seq.count("list.action") == 1:
+            return FakeResp(text=JUNHUI_LOGIN_PAGE)
+        return FakeResp(text=JUNHUI_TABLE_HTML)
+
+    adapter._session.post = fake_post
+    items = adapter.quote({"destCode": "US", "actual": "20", "volcbm": "0", "packing": "WPX"})
+    assert len(items) == 2
+    assert seq == ["operlogin", "list.action", "operlogin", "list.action"]
+
+    # 登录失败：登录接口返回的仍是登录页
+    adapter2 = create_adapter(get_cfg("junhui"))
+    adapter2._session.post = lambda *a, **k: FakeResp(text=JUNHUI_LOGIN_PAGE)
+    with pytest.raises(QuoteError) as ei:
+        adapter2.quote({"destCode": "US", "actual": "10"})
+    assert "均辉登录失败" in str(ei.value)
+
+    # 参数校验
+    with pytest.raises(QuoteError) as ei:
+        adapter.quote({"destCode": "", "actual": "10"})
+    assert "需要目的地" in str(ei.value)
+    with pytest.raises(QuoteError) as ei:
+        adapter.quote({"destCode": "US", "actual": "0", "volcbm": "0"})
+    assert "实重或体积" in str(ei.value)
+
+
+def test_junhui_missing_credentials(monkeypatch):
+    monkeypatch.delenv("JUNHUI_USERNAME", raising=False)
+    monkeypatch.delenv("JUNHUI_PASSWORD", raising=False)
+    adapter = JunhuiAdapter(dict(get_cfg("junhui")))
+    with pytest.raises(QuoteError) as ei:
+        adapter.quote({"destCode": "US", "actual": "10"})
+    assert "未配置 均辉 账号" in str(ei.value) and "JUNHUI_USERNAME" in str(ei.value)
+
+
+HAS_JUNHUI = bool(os.environ.get("JUNHUI_USERNAME") and os.environ.get("JUNHUI_PASSWORD"))
+
+
+@pytest.mark.skipif(not HAS_JUNHUI, reason="未设置 JUNHUI_USERNAME / JUNHUI_PASSWORD，跳过均辉实时测试")
+def test_junhui_live_quote():
+    adapter = create_adapter(get_cfg("junhui"))
+    items = adapter.quote({"productLargeId": None, "destCode": "US", "destName": "美国", "pcs": 1,
+                           "actual": "10", "volcbm": "0.1", "packing": "WPX"})
+    valid = [x for x in items if not (x.get("exception") or "").strip()]
+    assert len(items) >= 10 and len(valid) >= 10
+    for x in valid:
+        assert x["totalChargeStandard"] > 0 and x["productLargeName"] in {"DHL", "FEDEX", "UPS", "专线"}
+    cheapest = min(valid, key=lambda x: x["totalChargeStandard"])
+    print("\n[均辉实时] 渠道", len(items), "有效", len(valid), "最低总价", cheapest["totalChargeStandard"], cheapest["productName"])
