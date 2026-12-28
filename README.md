@@ -14,6 +14,7 @@
 | `hangyu` | 航宇 | `kuajingv5` | 跨境V5：http://120.78.213.250:21000 | `HANGYU_` |
 | `yht` | 永恒泰 | `kuajingv5` | 跨境V5：http://47.115.225.86:21000 | `YHT_` |
 | `junhui` | 均辉 | `junhui` | 均辉速递：https://www.hecny.cc（表单登录 + HTML 表格查价） | `JUNHUI_` |
+| `chaorun` | 超润 | `chaorun` | K5 客服系统：https://chaorun.kingtrans.cn（表单登录 + HTML 表格查价） | `CHAORUN_` |
 
 > 冠誉、乐凯龙与祺胜·易抵达是同一套「易抵达跨境物流系统」（只是公司子域名不同），鼎泰达与凯利德是同一套「跨境Q5」平台（公司编号不同），所以直接复用现有适配器，按各自 `base_url` / `company` 区分，不需要新代码。
 > 每个系统的账号密码取环境变量 `<前缀>USERNAME` / `<前缀>PASSWORD`（如 `GUANYU_USERNAME` / `GUANYU_PASSWORD`），或写在本地文件 `config/systems.local.json`（已被 `.gitignore` 忽略，不会提交到公开仓库）。
@@ -237,7 +238,24 @@ docker run -d -p 8010:8010 \
 6. **收费重近似**：页面只收一个「重量 KG」，适配器按 `收费重 = max(实重, 体积CBM×1e6÷6000)` 计算（`vol_divisor` 可配）
 7. 实测（美国，1 件 10KG 0.1CBM，WPX，收费重 16.67）：35 条渠道（FEDEX 32 / UPS 2 / DHL 1），最低「(美西) 香港联邦代理FEDI(IE)报价」1232.92 元（单价 73.96）
 
-### 6. 接入其他物流系统（type = generic_http）
+### 6. 超润（type = chaorun）
+
+`adapters/chaorun.py` 是从浏览器抓包还原的超润「K5 客服系统」（JSP 老站）适配器：
+
+1. **登录**：`GET {base}/nclient/Logon?action=getIsNeedCaptcha` → JSON（当前返回 `{}`，`publickey` 为空＝不需要验证码）；若返回 RSA 公钥则把密码按 JSEncrypt 方式（PKCS#1 v1.5）加密后 base64 再提交
+   `POST {base}/nclient/Logon?action=logon`（表单 `language=zh_CN`、`userid`、`password`）→ 302 到 `/nclient/Logon?action=initMenu` 后台框架页；会话靠 JSESSIONID cookie，登录失败时返回的仍是登录页（含 `n_login_form`）
+2. **查价**：`POST {base}/nclient/CClientPrice?action=getAnalyse&isPage=1&pageflag=1`（表单）
+   - `orgLookup.country`=国家代码（如 US）、`orgLookup.countryname`=国家中文名（如 美国）
+   - `weight`=实重 KG；`rwtype`=材积类型（0 长宽高 / 1 立方米 / 2 除5000 / 3 除6000），`rwvalue`=立方米数，适配器在体积>0 时用 `rwtype=1`、`rwvalue=体积CBM`，否则 `rwtype=0`
+   - `goodstype`=WPX 包裹 / DOC 文件 / PAK PAK袋；`ptypeid`=物品类别（空=全部）；`logistic`=业务类型（空=全部，可用配置筛）；`city`/`post`=城市/邮编；`logisticflag=1`
+3. **响应是 JSP 渲染的 HTML**：`<table class="tablelist">` 表头 15 列——渠道简写、目的地、结算重量、材积除、重量段、单价、燃油附加、金额、渠道加收、预计递送时间、可走物品、燃油费、报价备注、特殊备注、渠道限制；每个数据行后面跟隐藏的「报价备注/特殊备注/渠道限制」文本和「渠道加收明细表」（条件、应收费用类别、币别、金额、计算公式）
+4. **字段映射**：`渠道简写→productName/productCode`、`金额→chargeYf / totalChargeStandard`、`金额÷结算重量→totalChargeUnitSum`、`单价→formulaYf`、`燃油附加→fuelRate`（页面显示的是燃油系数，如 1.39；单价已含燃油，不单列燃油金额）、`渠道加收→otherfeeStandard`、加收明细→`otherfeeList`（条件写进 remark）、`备注/限制→remarkList`、`standardCur=RMB`
+   - 实测：「金额 = 单价 × 结算重量」；「渠道加收」是满足条件才会收的附加费合计（未计入金额），提醒文字写进备注
+5. **页签归类**：渠道简写含 DHL → DHL；FEDEX / 联邦 → FEDEX；UPS → UPS；其余 → 专线
+6. **结算重量**由对方按各渠道自己的材积除数（「材积除」列，5000/5800/6000/7000 等）从「实重 + 立方米」算出，不需要本地折算
+7. 实测（美国，1 件 10KG 0.1CBM，WPX，rwtype=1）：26 条渠道（UPS 25 / FEDEX 1），最低「大陆UPS红单7000」1103.02 元（结算重 14.5，单价 76.07）
+
+### 7. 接入其他物流系统（type = generic_http）
 
 **只需要在 `config/systems.json` 的 `systems` 数组里加一个 `generic_http` 配置**（完整模板见 `config/systems.example.json` 里的 `other_sys`），把 `enabled` 设为 `true` 重启服务即可。
 
@@ -263,7 +281,7 @@ docker run -d -p 8010:8010 \
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/systems` | 已配置的数据来源列表（kld、itdida、guanyu、lkl、dtd、hangyu、yht、junhui） |
+| GET | `/api/systems` | 已配置的数据来源列表（kld、itdida、guanyu、lkl、dtd、hangyu、yht、junhui、chaorun） |
 | GET | `/api/meta?system=kld` | 下拉选项数据（产品大类/转运仓/目的地/FBA 仓库/货物类型/包装类型）；页面只用 kld 的元数据，易抵达用 `destCode`/`destName` 查目的地 |
 | POST | `/api/quote` | 查价。请求体：`{systems:["kld","itdida"], productLargeId, destId, destCode, destName, withStatId, statCode, statName, pcs, actual, volcbm, packing, goodsTypes, reZip, reCity, reState, reAddr, sortType}`；返回每个系统的 `results`（含异常统计）+ 合并后的 `quotes`（带评分与最优标记）+ `aggregate` |
 
@@ -291,10 +309,11 @@ docker run -d -p 8010:8010 \
 │   ├── itdida.py           # 易抵达平台适配器（祺胜·易抵达 / 冠誉 / 乐凯龙，含 websocket 推送、摘要头算法）
 │   ├── kuajingv5.py        # 跨境V5 平台适配器（航宇 / 永恒泰，含 sign/token 算法）
 │   ├── junhui.py           # 均辉适配器（表单登录 + HTML 表格解析）
+│   ├── chaorun.py          # 超润（K5 客服系统）适配器（表单登录 + HTML 表格解析）
 │   ├── generic.py          # 通用 HTTP 适配器（配置驱动，接入其他系统用）
-│   └── __init__.py         # 适配器注册：kld / itdida / kuajingv5 / junhui / generic_http
+│   └── __init__.py         # 适配器注册：kld / itdida / kuajingv5 / junhui / chaorun / generic_http
 ├── config/
-│   ├── systems.json        # 数据来源配置（kld/itdida/guanyu/lkl/dtd/hangyu/yht/junhui；账号密码留空，用环境变量或 systems.local.json）
+│   ├── systems.json        # 数据来源配置（kld/itdida/guanyu/lkl/dtd/hangyu/yht/junhui/chaorun；账号密码留空，用环境变量或 systems.local.json）
 │   ├── systems.local.json  # （本机创建，已 gitignore）本地账号密码，按 id 覆盖 systems.json
 │   └── systems.example.json# 各字段说明 + 其他系统模板
 ├── data/

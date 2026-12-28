@@ -7,6 +7,7 @@ from .generic import GenericHttpAdapter
 from .itdida import ItdidaAdapter
 from .kuajingv5 import KuajingV5Adapter
 from .junhui import JunhuiAdapter
+from .chaorun import ChaorunAdapter
 
 ADAPTER_TYPES = {
     "kld": KldAdapter,
@@ -14,6 +15,7 @@ ADAPTER_TYPES = {
     "itdida": ItdidaAdapter,
     "kuajingv5": KuajingV5Adapter,
     "junhui": JunhuiAdapter,
+    "chaorun": ChaorunAdapter,
 }
 
 

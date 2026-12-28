@@ -84,6 +84,15 @@
       "username": "",
       "password": "",
       "vol_divisor": 6000
+    },
+    {
+      "id": "chaorun",
+      "label": "超润",
+      "type": "chaorun",
+      "enabled": true,
+      "base_url": "https://chaorun.kingtrans.cn",
+      "username": "",
+      "password": ""
     }
   ]
 }

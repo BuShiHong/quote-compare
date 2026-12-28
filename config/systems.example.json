@@ -1,5 +1,5 @@
 {
-  "_说明": "数据来源配置示例。config/systems.json 的 systems 数组里按此结构配置；type 支持 kld（跨境Q5 平台适配器，凯利德/鼎泰达共用）、itdida（易抵达平台适配器，祺胜/冠誉/乐凯龙共用）、kuajingv5（跨境V5 平台适配器，航宇/永恒泰共用）和 generic_http（通用 HTTP 配置驱动适配器）。账号密码按系统 id 取环境变量 <ID>_USERNAME / <ID>_PASSWORD（kld → KLD_*，itdida → ITDIDA_*，guanyu → GUANYU_*，lkl → LKL_*，dtd → DTD_*，hangyu → HANGYU_*，yht → YHT_*），也可以写到本地文件 config/systems.local.json（已被 .gitignore 忽略，不会提交）或直接填在 username/password 里（明文，注意保管）。",
+  "_说明": "数据来源配置示例。config/systems.json 的 systems 数组里按此结构配置；type 支持 kld（跨境Q5 平台适配器，凯利德/鼎泰达共用）、itdida（易抵达平台适配器，祺胜/冠誉/乐凯龙共用）、kuajingv5（跨境V5 平台适配器，航宇/永恒泰共用）、junhui（均辉，表单登录 + HTML 表格）和 chaorun（超润 K5 客服系统，表单登录 + HTML 表格）以及 generic_http（通用 HTTP 配置驱动适配器）。账号密码按系统 id 取环境变量 <ID>_USERNAME / <ID>_PASSWORD（kld → KLD_*，itdida → ITDIDA_*，guanyu → GUANYU_*，lkl → LKL_*，dtd → DTD_*，hangyu → HANGYU_*，yht → YHT_*，junhui → JUNHUI_*，chaorun → CHAORUN_*），也可以写到本地文件 config/systems.local.json（已被 .gitignore 忽略，不会提交）或直接填在 username/password 里（明文，注意保管）。",
   "systems": [
     {
       "id": "kld",
@@ -22,7 +22,10 @@
       "subdomain": "qsh",
       "username": "环境变量 ITDIDA_USERNAME（或直接填账号）",
       "password": "环境变量 ITDIDA_PASSWORD（或直接填密码）",
-      "wayTypeList": [0, 2],
+      "wayTypeList": [
+        0,
+        2
+      ],
       "ws_timeout": 25
     },
     {
@@ -34,7 +37,10 @@
       "subdomain": "gyqq",
       "username": "环境变量 GUANYU_USERNAME（或直接填账号）",
       "password": "环境变量 GUANYU_PASSWORD（或直接填密码）",
-      "wayTypeList": [0, 2]
+      "wayTypeList": [
+        0,
+        2
+      ]
     },
     {
       "id": "lkl",
@@ -45,7 +51,10 @@
       "subdomain": "lkl",
       "username": "环境变量 LKL_USERNAME（或直接填账号）",
       "password": "环境变量 LKL_PASSWORD（或直接填密码）",
-      "wayTypeList": [0, 2]
+      "wayTypeList": [
+        0,
+        2
+      ]
     },
     {
       "id": "dtd",
@@ -79,6 +88,28 @@
       "vol_divisor": 6000
     },
     {
+      "id": "junhui",
+      "label": "均辉",
+      "type": "junhui",
+      "enabled": true,
+      "base_url": "https://www.hecny.cc",
+      "username": "环境变量 JUNHUI_USERNAME（或直接填账号）",
+      "password": "环境变量 JUNHUI_PASSWORD（或直接填密码）",
+      "vol_divisor": 6000
+    },
+    {
+      "id": "chaorun",
+      "label": "超润",
+      "type": "chaorun",
+      "enabled": true,
+      "base_url": "https://chaorun.kingtrans.cn",
+      "username": "环境变量 CHAORUN_USERNAME（或直接填账号）",
+      "password": "环境变量 CHAORUN_PASSWORD（或直接填密码）",
+      "ptypeid": "",
+      "logistic": "",
+      "analyse_remote": false
+    },
+    {
       "id": "other_sys",
       "label": "其他物流系统（模板，未启用）",
       "type": "generic_http",
@@ -88,7 +119,10 @@
         "type": "login",
         "login_url": "/api/login",
         "login_method": "POST",
-        "login_body": { "username": "{username}", "password": "{password}" },
+        "login_body": {
+          "username": "{username}",
+          "password": "{password}"
+        },
         "username": "YOUR_ACCOUNT",
         "password": "YOUR_PASSWORD",
         "login_token_path": "data.token",
@@ -128,18 +162,55 @@
       },
       "meta": {
         "productLarge": [
-          { "id": null, "name": "全部产品" },
-          { "id": 1001, "name": "DHL" },
-          { "id": 1002, "name": "FEDEX" }
+          {
+            "id": null,
+            "name": "全部产品"
+          },
+          {
+            "id": 1001,
+            "name": "DHL"
+          },
+          {
+            "id": 1002,
+            "name": "FEDEX"
+          }
         ],
-        "warehouses": [{ "id": 1, "code": "SZ", "name": "深圳仓" }],
+        "warehouses": [
+          {
+            "id": 1,
+            "code": "SZ",
+            "name": "深圳仓"
+          }
+        ],
         "destinations": [
-          { "id": 840, "destCode": "US", "destName": "美国" },
-          { "id": 124, "destCode": "CA", "destName": "加拿大" }
+          {
+            "id": 840,
+            "destCode": "US",
+            "destName": "美国"
+          },
+          {
+            "id": 124,
+            "destCode": "CA",
+            "destName": "加拿大"
+          }
         ],
         "fbaWarehouses": [],
-        "goodsTypes": [{ "code": "PH", "name": "普货" }, { "code": "DD", "name": "带电" }],
-        "packings": [{ "code": "WPX", "name": "WPX(纸箱)" }]
+        "goodsTypes": [
+          {
+            "code": "PH",
+            "name": "普货"
+          },
+          {
+            "code": "DD",
+            "name": "带电"
+          }
+        ],
+        "packings": [
+          {
+            "code": "WPX",
+            "name": "WPX(纸箱)"
+          }
+        ]
       }
     }
   ]

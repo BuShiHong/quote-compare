@@ -719,11 +719,12 @@ def test_api_systems():
     r = client.get("/api/systems")
     assert r.status_code == 200
     systems = r.json()["systems"]
-    assert [s["id"] for s in systems] == ["kld", "itdida", "guanyu", "lkl", "dtd", "hangyu", "yht", "junhui"]
+    assert [s["id"] for s in systems] == ["kld", "itdida", "guanyu", "lkl", "dtd", "hangyu", "yht", "junhui", "chaorun"]
     labels = {s["id"]: s["label"] for s in systems}
     assert labels["kld"] == "凯利德·跨境Q5" and labels["itdida"] == "祺胜·易抵达"
     assert labels["guanyu"] == "冠誉" and labels["lkl"] == "乐凯龙" and labels["dtd"] == "鼎泰达"
     assert labels["hangyu"] == "航宇" and labels["yht"] == "永恒泰" and labels["junhui"] == "均辉"
+    assert labels["chaorun"] == "超润"
     assert all(s["enabled"] for s in systems)
 
 
@@ -747,10 +748,10 @@ def test_load_config_merges_local_credentials(tmp_path, monkeypatch):
     assert by_id["guanyu"]["label"] == "冠誉" and by_id["guanyu"]["base_url"] == "https://gyqq.itdida.com/itdida-api"
     assert by_id["kld"]["username"] == ""
     # 不在 systems.json 里的 id 被忽略，不会以「无 type 的系统」出现在页面上
-    assert "extra" not in by_id and [s["id"] for s in cfg["systems"]] == ["kld", "itdida", "guanyu", "lkl", "dtd", "hangyu", "yht", "junhui"]
+    assert "extra" not in by_id and [s["id"] for s in cfg["systems"]] == ["kld", "itdida", "guanyu", "lkl", "dtd", "hangyu", "yht", "junhui", "chaorun"]
     # 没有本地文件时与 systems.json 完全一致
     monkeypatch.setattr(app_module, "LOCAL_CONFIG_PATH", tmp_path / "nope.json")
-    assert [s["id"] for s in app_module.load_config()["systems"]] == ["kld", "itdida", "guanyu", "lkl", "dtd", "hangyu", "yht", "junhui"]
+    assert [s["id"] for s in app_module.load_config()["systems"]] == ["kld", "itdida", "guanyu", "lkl", "dtd", "hangyu", "yht", "junhui", "chaorun"]
 
 
 def test_itdida_multi_instance_origin_and_env(monkeypatch):
@@ -1339,3 +1340,223 @@ def test_junhui_live_quote():
         assert x["totalChargeStandard"] > 0 and x["productLargeName"] in {"DHL", "FEDEX", "UPS", "专线"}
     cheapest = min(valid, key=lambda x: x["totalChargeStandard"])
     print("\n[均辉实时] 渠道", len(items), "有效", len(valid), "最低总价", cheapest["totalChargeStandard"], cheapest["productName"])
+
+
+# ---------- 超润（chaorun.kingtrans.cn，type = chaorun）适配器 ----------
+from adapters.chaorun import (  # noqa: E402
+    ChaorunAdapter, looks_logged_in as chaorun_logged_in, parse_quotes_html as parse_chaorun_html,
+)
+
+CHAORUN_HTML = """<!DOCTYPE html><html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8" /></head><body>
+<form id="searchForm" method="post" action="/nclient/CClientPrice?action=getAnalyse&isPage=1&pageflag=1"></form>
+<table class="tablelist">
+<thead><tr>
+<th>渠道简写</th><th>目的地</th><th>结算重量</th><th>材积除</th><th>重量段</th><th>单价</th><th>燃油附加</th>
+<th>金额</th><th>渠道加收</th><th>预计递送时间</th><th>可走物品</th><th>燃油费</th><th>报价备注</th><th>特殊备注</th><th>渠道限制</th>
+</tr></thead>
+<tbody>
+<tr >
+<td>大陆UPS红单7000</td><td>美国</td><td>14.5</td><td>7000</td><td>14.500-14.500</td><td>76.07</td><td>1.39</td>
+<td style='color:red'>1103.02</td>
+<td><a title="点击查看渠道加收" onclick="price_showDiv('note','tr_table1_p_div2_0')">818.040</a></td>
+<td></td><td></td><td></td>
+<td><a title="点击查看报价备注" onclick="price_showDiv('note','tr_table1_p_div1_0')">查看备注</a></td>
+<td><a title="点击查看特殊备注" onclick="price_showDiv('note','tr_table1_p_div_0')">特殊备注</a></td>
+<td><a title="点击查看渠道限制" onclick="price_showDiv('note','tr_table1_p_div3_0')">查看渠道限制</a></td>
+</tr>
+<tr style='height:0px;'><td colspan="20"><div id="tr_table1_p_div_0" style="display:none">
+特殊备注:</div></td></tr>
+<tr style='height:0px;'><td colspan="20"><div id="tr_table1_p_div1_0" style="display:none">
+报价备注:1.截单时间：周一至周五 13:30。&lt;/p&gt;2.带电需提前告知。</div></td></tr>
+<tr style='height:0px;'><td colspan="20"><div id="tr_table1_p_div_quotenote_channel_0" style="display:none">
+报价备注:渠道级备注</div></td></tr>
+<tr style='height:0px;'><td colspan="20"><div id="tr_table1_p_div2_0" style="display:none">
+<table><tr><td></td><td>条件</td><td>应收费用类别</td><td>币别</td><td>金额</td><td>计算公式</td></tr>
+<tr><td></td><td>[单票材积>20]</td><td>实重不足货件</td><td>人民币</td><td></td><td>CASE WHEN 件数>=1 THEN 1000*燃油费 END</td></tr>
+<tr><td></td><td>[单件实重>=65]</td><td>超大型货件费</td><td>人民币</td><td>589.8</td><td>CASE WHEN 实重>=0 THEN 589.8*件数 END</td></tr>
+<tr><td></td><td>[单件实重>24]</td><td>超长超重费</td><td>人民币</td><td>228.24</td><td>CASE WHEN 结算重>0 THEN 164.2*燃油费*件数 END</td></tr>
+</table></div></td></tr>
+<tr style='height:0px;'><td colspan="20"><div id="tr_table1_p_div3_0" style="display:none">
+<table><tr><td></td><td>限制条件</td><td>限制提示</td></tr>
+<tr><td></td><td>[最长>=260]</td><td>UPS拒收最长边超260CM的货物</td></tr>
+</table></div></td></tr>
+<tr >
+<td>大陆联邦美国包税IP5000</td><td>美国</td><td>20</td><td>5000</td><td>20.000-20.000</td><td>115.62</td><td>含燃油</td>
+<td style='color:red'>2312.3</td><td></td><td>3-5天</td><td>【普货】</td><td></td>
+<td>查看备注</td><td>特殊备注</td><td>查看渠道限制</td>
+</tr>
+<tr style='height:0px;'><td colspan="20"><div id="tr_table1_p_div1_1" style="display:none">报价备注:联邦渠道备注</div></td></tr>
+</tbody></table></body></html>"""
+
+CHAORUN_LOGIN_OK = """<html><body><table><tr><td><a href="javascript:;">｜ 退出系统 ｜</a></td></tr></table>
+<iframe src="/nclient/Logon?action=head"></iframe></body></html>"""
+CHAORUN_LOGIN_PAGE = """<html><body><form name="formLogin" id="n_login_form"><input id="userid"><input id="password">
+<input type="button" value="登 录/Login" onclick="sub();"></form></body></html>"""
+
+
+def test_chaorun_parse_quotes_html():
+    rows = parse_chaorun_html(CHAORUN_HTML)
+    assert len(rows) == 2
+    r = rows[0]
+    assert r["name"] == "大陆UPS红单7000" and r["dest"] == "美国"
+    assert r["weight"] == 14.5 and r["divSize"] == 7000.0 and r["weightSegment"] == "14.500-14.500"
+    assert r["unitPrice"] == 76.07 and r["fuelRate"] == 1.39 and r["amount"] == 1103.02
+    assert r["surcharge"] == 818.04
+    assert [f["name"] for f in r["fees"]] == ["实重不足货件", "超大型货件费", "超长超重费"]
+    assert r["fees"][1]["amount"] == 589.8 and r["fees"][0]["amount"] is None
+    assert r["limits"] == [{"condition": "[最长>=260]", "message": "UPS拒收最长边超260CM的货物"}]
+    notes = [n["type"] + ":" + n["text"] for n in r["notes"]]
+    assert "报价备注:1.截单时间：周一至周五 13:30。\n2.带电需提前告知。" in notes
+    assert "报价备注:渠道级备注" in notes
+    r2 = rows[1]
+    assert r2["name"] == "大陆联邦美国包税IP5000" and r2["fuelText"] == "含燃油" and r2["fuelRate"] is None
+    assert r2["agingText"] == "3-5天" and r2["goods"] == "【普货】" and r2["surcharge"] == 0.0
+    assert r2["fees"] == [] and r2["limits"] == []
+    # 无记录页面 / 空页面
+    assert parse_chaorun_html("<html><body><table class='tablelist'><tr><td>无记录</td></tr></table></body></html>") == []
+    assert parse_chaorun_html("") == []
+
+
+def test_chaorun_looks_logged_in():
+    assert chaorun_logged_in(CHAORUN_LOGIN_OK, "https://chaorun.kingtrans.cn/nclient/Logon?action=initMenu") is True
+    assert chaorun_logged_in(CHAORUN_LOGIN_OK) is True
+    assert chaorun_logged_in(CHAORUN_LOGIN_PAGE, "https://chaorun.kingtrans.cn/new_index.jsp") is False
+    assert chaorun_logged_in("") is False
+
+
+def test_chaorun_map_block():
+    row = ChaorunAdapter._map_block(parse_chaorun_html(CHAORUN_HTML)[0], "美国")
+    assert row["productName"] == "大陆UPS红单7000" and row["productCode"] == "大陆UPS红单7000"
+    assert row["productLargeName"] == "UPS" and row["productCategoryName"] == "UPS"
+    assert row["destName"] == "美国" and row["chargeUnit"] == "KG" and row["weig"] == 14.5
+    assert row["divSize"] == 7000.0
+    # 金额 = 单价 × 结算重量（单价已含燃油），totalChargeUnitSum = 金额 / 结算重量
+    assert row["chargeYf"] == 1103.02 and row["fuelRate"] == 1.39 and row["fuelCharge"] is None
+    assert row["otherfeeStandard"] == 818.04
+    assert [f["ardedName"] for f in row["otherfeeList"]] == ["超大型货件费", "超长超重费"]
+    assert row["otherfeeList"][0]["charge"] == 589.8 and row["otherfeeList"][0]["remark"].startswith("条件：")
+    assert row["totalChargeStandard"] == 1103.02 and row["totalChargeUnitSum"] == 76.07
+    assert row["standardCur"] == "RMB" and row["exception"] == ""
+    assert any(n.startswith("渠道加收") for n in row["remarkList"])
+    assert any(n.startswith("报价备注") for n in row["remarkList"])
+    assert any(n.startswith("渠道限制") for n in row["remarkList"])
+    row2 = ChaorunAdapter._map_block(parse_chaorun_html(CHAORUN_HTML)[1], "美国")
+    assert row2["productLargeName"] == "FEDEX" and row2["totalChargeUnitSum"] == round(2312.3 / 20, 2)
+    assert row2["agingText"] == "3-5天" and row2["usableGoodsTypes"] == "【普货】"
+    assert row2["otherfeeStandard"] == 0.0 and row2["otherfeeList"] == []
+    nq = normalize_quote(row, "chaorun", "超润")
+    score_quotes([nq])
+    assert nq["systemLabel"] == "超润" and nq["score"] is not None
+
+
+def test_chaorun_quote_flow_mocked(monkeypatch):
+    monkeypatch.setenv("CHAORUN_USERNAME", "13028815799")
+    monkeypatch.setenv("CHAORUN_PASSWORD", "pw")
+    adapter = create_adapter(get_cfg("chaorun"))
+    assert isinstance(adapter, ChaorunAdapter)
+    assert adapter.base_url == "https://chaorun.kingtrans.cn" and adapter.username == "13028815799"
+    calls = []
+
+    def fake_get(url, headers=None, timeout=None):
+        calls.append(("GET", url, None, headers))
+        return FakeResp({})
+
+    def fake_post(url, data=None, headers=None, timeout=None, allow_redirects=True):
+        calls.append(("POST", url, data, headers))
+        if "action=logon" in url:
+            return FakeResp(text=CHAORUN_LOGIN_OK, headers={}, status_code=200)
+        return FakeResp(text=CHAORUN_HTML)
+
+    adapter._session.get = fake_get
+    adapter._session.post = fake_post
+    # 抓包字段：weight=实重、rwtype=1 立方米、rwvalue=体积
+    items = adapter.quote({"destCode": "us", "destName": "美国", "pcs": 1, "actual": "10", "volcbm": "0.1",
+                           "packing": "WPX", "productLargeId": None})
+    assert len(items) == 2
+    method, url, data, hd = calls[0]
+    assert method == "GET" and url.endswith("/nclient/Logon?action=getIsNeedCaptcha")
+    method, url, data, hd = calls[1]
+    assert method == "POST" and url.endswith("/nclient/Logon?action=logon")
+    assert data == {"language": "zh_CN", "userid": "13028815799", "password": "pw"}
+    method, url, data, hd = calls[2]
+    assert url.endswith("/nclient/CClientPrice?action=getAnalyse&isPage=1&pageflag=1")
+    assert data["orgLookup.country"] == "US" and data["orgLookup.countryname"] == "美国"
+    assert data["weight"] == "10" and data["rwtype"] == "1" and data["rwvalue"] == "0.1"
+    assert data["goodstype"] == "WPX" and data["showDataType"] == "1" and data["logisticflag"] == "1"
+    assert hd["Referer"].endswith("/nclient/CClientPrice?action=getAnalyse")
+    # 页签过滤
+    for plid, expect in [(1561, ["大陆UPS红单7000"]), (1560, ["大陆联邦美国包税IP5000"]), (1559, []), (1469, [])]:
+        got = adapter._apply_tab_filter(items, plid)
+        assert [x["productName"] for x in got] == expect
+    # 无体积 → rwtype=0；已登录不重复登录
+    calls.clear()
+    adapter.quote({"destCode": "US", "actual": "5", "volcbm": "0", "packing": "DOC"})
+    assert len(calls) == 1 and calls[0][2]["rwtype"] == "0" and calls[0][2]["rwvalue"] == ""
+    assert calls[0][2]["weight"] == "5" and calls[0][2]["goodstype"] == "DOC"
+
+
+def test_chaorun_relogin_and_failures(monkeypatch):
+    monkeypatch.setenv("CHAORUN_USERNAME", "u")
+    monkeypatch.setenv("CHAORUN_PASSWORD", "p")
+    adapter = create_adapter(get_cfg("chaorun"))
+    seq = []
+
+    def fake_get(url, headers=None, timeout=None):
+        return FakeResp({})
+
+    def fake_post(url, data=None, headers=None, timeout=None, allow_redirects=True):
+        if "action=logon" in url:
+            seq.append("login")
+            return FakeResp(text=CHAORUN_LOGIN_OK)
+        seq.append("query")
+        # 第一次查价返回登录页（会话过期）→ 重登后第二次正常
+        if seq.count("query") == 1:
+            return FakeResp(text=CHAORUN_LOGIN_PAGE)
+        return FakeResp(text=CHAORUN_HTML)
+
+    adapter._session.get = fake_get
+    adapter._session.post = fake_post
+    items = adapter.quote({"destCode": "US", "actual": "10", "volcbm": "0.1", "packing": "WPX"})
+    assert len(items) == 2
+    assert seq == ["login", "query", "login", "query"]
+
+    # 登录失败：登录接口返回的仍是登录页
+    adapter2 = create_adapter(get_cfg("chaorun"))
+    adapter2._session.get = fake_get
+    adapter2._session.post = lambda *a, **k: FakeResp(text=CHAORUN_LOGIN_PAGE)
+    with pytest.raises(QuoteError) as ei:
+        adapter2.quote({"destCode": "US", "actual": "10"})
+    assert "超润登录失败" in str(ei.value)
+
+    # 参数校验
+    with pytest.raises(QuoteError) as ei:
+        adapter.quote({"destCode": "", "actual": "10"})
+    assert "需要目的地" in str(ei.value)
+    with pytest.raises(QuoteError) as ei:
+        adapter.quote({"destCode": "US", "actual": "0", "volcbm": "0"})
+    assert "实重或体积" in str(ei.value)
+
+
+def test_chaorun_missing_credentials(monkeypatch):
+    monkeypatch.delenv("CHAORUN_USERNAME", raising=False)
+    monkeypatch.delenv("CHAORUN_PASSWORD", raising=False)
+    adapter = ChaorunAdapter(dict(get_cfg("chaorun")))
+    with pytest.raises(QuoteError) as ei:
+        adapter.quote({"destCode": "US", "actual": "10"})
+    assert "未配置 超润 账号" in str(ei.value) and "CHAORUN_USERNAME" in str(ei.value)
+
+
+HAS_CHAORUN = bool(os.environ.get("CHAORUN_USERNAME") and os.environ.get("CHAORUN_PASSWORD"))
+
+
+@pytest.mark.skipif(not HAS_CHAORUN, reason="未设置 CHAORUN_USERNAME / CHAORUN_PASSWORD，跳过超润实时测试")
+def test_chaorun_live_quote():
+    adapter = create_adapter(get_cfg("chaorun"))
+    items = adapter.quote({"productLargeId": None, "destCode": "US", "destName": "美国", "pcs": 1,
+                           "actual": "10", "volcbm": "0.1", "packing": "WPX"})
+    valid = [x for x in items if not (x.get("exception") or "").strip()]
+    assert len(items) >= 5 and len(valid) >= 5
+    for x in valid:
+        assert x["totalChargeStandard"] > 0 and x["productLargeName"] in {"DHL", "FEDEX", "UPS", "专线"}
+    cheapest = min(valid, key=lambda x: x["totalChargeStandard"])
+    print("\n[超润实时] 渠道", len(items), "有效", len(valid), "最低总价", cheapest["totalChargeStandard"], cheapest["productName"])
