@@ -1,5 +1,5 @@
 {
-  "_说明": "数据来源配置示例。config/systems.json 的 systems 数组里按此结构配置；type 支持 kld（跨境Q5 平台适配器，凯利德/鼎泰达共用）、itdida（易抵达平台适配器，祺胜/冠誉/乐凯龙共用）和 generic_http（通用 HTTP 配置驱动适配器）。账号密码按系统 id 取环境变量 <ID>_USERNAME / <ID>_PASSWORD（kld → KLD_*，itdida → ITDIDA_*，guanyu → GUANYU_*，lkl → LKL_*，dtd → DTD_*），也可以写到本地文件 config/systems.local.json（已被 .gitignore 忽略，不会提交）或直接填在 username/password 里（明文，注意保管）。",
+  "_说明": "数据来源配置示例。config/systems.json 的 systems 数组里按此结构配置；type 支持 kld（跨境Q5 平台适配器，凯利德/鼎泰达共用）、itdida（易抵达平台适配器，祺胜/冠誉/乐凯龙共用）、kuajingv5（跨境V5 平台适配器，航宇/永恒泰共用）和 generic_http（通用 HTTP 配置驱动适配器）。账号密码按系统 id 取环境变量 <ID>_USERNAME / <ID>_PASSWORD（kld → KLD_*，itdida → ITDIDA_*，guanyu → GUANYU_*，lkl → LKL_*，dtd → DTD_*，hangyu → HANGYU_*，yht → YHT_*），也可以写到本地文件 config/systems.local.json（已被 .gitignore 忽略，不会提交）或直接填在 username/password 里（明文，注意保管）。",
   "systems": [
     {
       "id": "kld",
@@ -58,6 +58,25 @@
       "system_code": "MMS.WEB.C",
       "username": "环境变量 DTD_USERNAME（或直接填账号）",
       "password": "环境变量 DTD_PASSWORD（或直接填密码）"
+    },
+    {
+      "id": "hangyu",
+      "label": "航宇",
+      "type": "kuajingv5",
+      "enabled": true,
+      "base_url": "http://120.78.213.250:21000",
+      "username": "环境变量 HANGYU_USERNAME（或直接填账号）",
+      "password": "环境变量 HANGYU_PASSWORD（或直接填密码）"
+    },
+    {
+      "id": "yht",
+      "label": "永恒泰",
+      "type": "kuajingv5",
+      "enabled": true,
+      "base_url": "http://47.115.225.86:21000",
+      "username": "环境变量 YHT_USERNAME（或直接填账号）",
+      "password": "环境变量 YHT_PASSWORD（或直接填密码）",
+      "vol_divisor": 6000
     },
     {
       "id": "other_sys",

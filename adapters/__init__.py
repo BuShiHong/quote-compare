@@ -5,11 +5,13 @@ from .base import BaseAdapter, QuoteError, normalize_quote, score_quotes, sort_q
 from .kld import KldAdapter
 from .generic import GenericHttpAdapter
 from .itdida import ItdidaAdapter
+from .kuajingv5 import KuajingV5Adapter
 
 ADAPTER_TYPES = {
     "kld": KldAdapter,
     "generic_http": GenericHttpAdapter,
     "itdida": ItdidaAdapter,
+    "kuajingv5": KuajingV5Adapter,
 }
 
 

@@ -7,7 +7,10 @@
 - 双系统融合实时：以上四个环境变量都要有
 - 冠誉 实时：需要 GUANYU_USERNAME / GUANYU_PASSWORD
 - 鼎泰达 实时：需要 DTD_USERNAME / DTD_PASSWORD
+- 航宇 实时：需要 HANGYU_USERNAME / HANGYU_PASSWORD
+- 永恒泰 实时：需要 YHT_USERNAME / YHT_PASSWORD
 """
+import base64
 import hashlib
 import json
 import os
@@ -716,10 +719,11 @@ def test_api_systems():
     r = client.get("/api/systems")
     assert r.status_code == 200
     systems = r.json()["systems"]
-    assert [s["id"] for s in systems] == ["kld", "itdida", "guanyu", "lkl", "dtd"]
+    assert [s["id"] for s in systems] == ["kld", "itdida", "guanyu", "lkl", "dtd", "hangyu", "yht"]
     labels = {s["id"]: s["label"] for s in systems}
     assert labels["kld"] == "凯利德·跨境Q5" and labels["itdida"] == "祺胜·易抵达"
     assert labels["guanyu"] == "冠誉" and labels["lkl"] == "乐凯龙" and labels["dtd"] == "鼎泰达"
+    assert labels["hangyu"] == "航宇" and labels["yht"] == "永恒泰"
     assert all(s["enabled"] for s in systems)
 
 
@@ -743,10 +747,10 @@ def test_load_config_merges_local_credentials(tmp_path, monkeypatch):
     assert by_id["guanyu"]["label"] == "冠誉" and by_id["guanyu"]["base_url"] == "https://gyqq.itdida.com/itdida-api"
     assert by_id["kld"]["username"] == ""
     # 不在 systems.json 里的 id 被忽略，不会以「无 type 的系统」出现在页面上
-    assert "extra" not in by_id and [s["id"] for s in cfg["systems"]] == ["kld", "itdida", "guanyu", "lkl", "dtd"]
+    assert "extra" not in by_id and [s["id"] for s in cfg["systems"]] == ["kld", "itdida", "guanyu", "lkl", "dtd", "hangyu", "yht"]
     # 没有本地文件时与 systems.json 完全一致
     monkeypatch.setattr(app_module, "LOCAL_CONFIG_PATH", tmp_path / "nope.json")
-    assert [s["id"] for s in app_module.load_config()["systems"]] == ["kld", "itdida", "guanyu", "lkl", "dtd"]
+    assert [s["id"] for s in app_module.load_config()["systems"]] == ["kld", "itdida", "guanyu", "lkl", "dtd", "hangyu", "yht"]
 
 
 def test_itdida_multi_instance_origin_and_env(monkeypatch):
@@ -971,3 +975,187 @@ def test_dtd_live_quote():
     assert len(valid) >= 5, f"有效报价数异常：{len(valid)}"
     cheapest = min(valid, key=lambda x: x["totalChargeStandard"])
     print("\n[鼎泰达实时] 渠道", len(items), "有效", len(valid), "最低总价", cheapest["totalChargeStandard"], cheapest["productName"])
+
+
+# ---------- 跨境V5（航宇 / 永恒泰，type = kuajingv5）适配器 ----------
+from adapters.kuajingv5 import (  # noqa: E402
+    KuajingV5Adapter, encode_password, encode_token_text, js_date_string, make_token_header, tab_group,
+)
+from adapters.kld import make_sign  # noqa: E402
+
+
+def v5_item(**over):
+    """合成的跨境V5报价条目（字段与真实响应一致，取自航宇 US 10KG 的抓包）。"""
+    it = {
+        "accountDl": "", "aging": "", "agio": 1.0, "businessType": "301", "businessTypeName": "快递业务",
+        "categoryType": "UPS", "code": "UPS进口到香港红单特惠价（5000）", "currency": "CNY",
+        "custStandardFeeSum": 0, "divSize": 5000.0, "endDate": 2025273599000, "exch": 1,
+        "formulaView": "544", "fuelRate": 0.39, "goodsTypeName": "", "hubId": 148, "hubIsUsing": 1,
+        "hubOutRemark": "", "hubType": "UPS-HK", "id": 148, "name": "UPS进口到香港红单特惠价（5000）",
+        "otherFeeList": [{"ardedCode": "05", "ardedName": "进口处理费", "currency": "CNY", "descFormula": "18",
+                          "exch": 1, "fee": 18.0, "feestandard": 18.0, "formula": "18", "fuelRate": 0.39,
+                          "saleFee": 0.0, "saleFeestandard": 0.0, "saleFormula": "(0)*1", "standardCur": "CNY",
+                          "startDate": 1757152800000}],
+        "otherFeeUnitSum": 56.2, "otherStandardFeeSum": 18.0, "packing": "WPX", "quoteFee": 544.0,
+        "quoteHubId": 6646, "quoteName": "VIP客户", "quoteType": "1", "standardCharge": 544.0,
+        "standardCur": "CNY", "standardFeeSum": 562.0, "standardUnitCharge": 54.4, "startDate": 1790125200000,
+        "unitPrice": 54.4, "weig": 10, "weightUnitName": "KG",
+    }
+    it.update(over)
+    return it
+
+
+def test_v5_encode_password_and_token_header():
+    # 抓包：密码 123456 → $TIzNDU2（base64 后 M→$）
+    assert encode_password("123456") == "$TIzNDU2"
+    assert encode_token_text("123456") == "$TIzNDU2"
+    # 抓包的登录 token 头解码后是 {"timestamp":1798445144276,"nonce":"5SmInzUS","token":null}
+    h = make_token_header(1798445144276, "5SmInzUS", None)
+    back = h.replace("-", "a").replace("#", "c").replace("^", "x").replace("$", "M")
+    back += "=" * (-len(back) % 4)
+    assert json.loads(base64.b64decode(back)) == {"timestamp": 1798445144276, "nonce": "5SmInzUS", "token": None}
+    assert h == "eyJ0-W1l#3RhbXAiOjE3OTg0NDU^NDQyNzYsIm5vbmNlIjoiNVNtSW56VV$iLCJ0b2tlbiI6bnVsbH0="
+
+
+def test_v5_sign_matches_captured_requests():
+    """跨境V5 的 sign 与凯利德同一个算法/密钥：用抓包到的 timestamp/nonce/表单复现登录与查价的 sign。"""
+    login = {"timestamp": 1798445144276, "nonce": "5SmInzUS", "version": "1.0", "token": "",
+             "userNo": "BGGJ", "password": "$TIzNDU2", "companyNo": "", "domain": ""}
+    assert make_sign(login) == "5EDB6F89E0F00CBC7D83BFE7A927E4A0"
+    quote = {"timestamp": 1798445303672, "nonce": "3tmpI752", "version": "1.0",
+             "token": "4d321444-28e3-48fb-8f9b-3fcaae68b077",
+             "statTimeItem": "Mon Dec 28 2026 16:08:23 GMT+0800 (中国标准时间)", "destNo": "US", "weig": "10",
+             "packing": "WPX", "goodsType": "", "hubType": "", "categoryType": "", "includeNotUsing": "0",
+             "reZip": "", "businessType": "", "wareHouseCodes": "", "cityCodes": "", "countyCodes": "",
+             "stateCodes": "", "statTime": "2026-12-28 16:08:00"}
+    assert make_sign(quote) == "8B690EC53846DF90F031B8C339CEDEE5"
+
+
+def test_v5_tab_group_and_date():
+    assert tab_group("UPS", "UPS-HK") == "UPS" and tab_group("DHL", "DHL-HK") == "DHL"
+    assert tab_group("FEDEX", "FEDEX-CN") == "FEDEX" and tab_group("专线", "专线") == "专线"
+    assert tab_group("", "") == "专线"
+    import datetime
+    assert js_date_string(datetime.datetime(2026, 12, 28, 16, 8, 23)) == "Mon Dec 28 2026 16:08:23 GMT+0800 (中国标准时间)"
+
+
+def test_v5_map_item():
+    row = KuajingV5Adapter._map_item(v5_item(), "美国")
+    assert row["productId"] == 148 and row["productName"] == "UPS进口到香港红单特惠价（5000）"
+    assert row["productLargeName"] == "UPS" and row["productCategoryName"] == "UPS-HK"
+    assert row["destName"] == "美国" and row["chargeUnit"] == "KG"
+    assert row["weig"] == 10 and row["divSize"] == 5000.0 and row["fuelRate"] == 0.39
+    assert row["chargeYf"] == 544.0 and row["otherfeeStandard"] == 18.0
+    assert row["totalChargeStandard"] == 562.0 and row["totalChargeUnitSum"] == 56.2
+    assert row["otherfeeList"] == [{"ardedCode": "05", "ardedName": "进口处理费", "charge": 18.0,
+                                    "formula": "18", "remark": "18"}]
+    assert row["aging"] is None and row["agingText"] == ""
+    assert row["quoteGroupName"] == "VIP客户" and row["standardCur"] == "CNY" and row["exception"] == ""
+    # 有 aging 数字时按时效映射
+    row2 = KuajingV5Adapter._map_item(v5_item(aging="3"))
+    assert row2["aging"] == 3.0 and row2["agingText"] == ""
+
+
+def test_v5_quote_flow_mocked(monkeypatch):
+    monkeypatch.setenv("HANGYU_USERNAME", "BGGJ")
+    monkeypatch.setenv("HANGYU_PASSWORD", "123456")
+    cfg = get_cfg("hangyu")
+    adapter = create_adapter(cfg)
+    assert isinstance(adapter, KuajingV5Adapter)
+    assert adapter.base_url == "http://120.78.213.250:21000" and adapter.username == "BGGJ"
+    assert create_adapter(get_cfg("yht")).base_url == "http://47.115.225.86:21000"
+    calls = []
+
+    def fake_post(url, data=None, headers=None, timeout=None):
+        calls.append((url, data, headers))
+        if url.endswith("/user/oms/login"):
+            return FakeResp({"body": {"token": "TOK-1", "userInfo": {"id": 110}}, "result_code": 0, "message": "请求成功"})
+        return FakeResp({"body": {"total": 3, "list": [
+            v5_item(),
+            v5_item(id=155, name="HKDHL代理价（欧洲最低申报180USD）", code="HKDHL代理价", categoryType="DHL",
+                    hubType="DHL-HK", standardFeeSum=773.0, otherFeeUnitSum=77.3, standardCharge=773.0),
+            v5_item(id=9, name="美森海派专线", code="MS", categoryType="专线", hubType="专线", standardFeeSum=600.0,
+                    otherFeeUnitSum=60.0),
+        ]}, "result_code": 0, "message": "请求成功"})
+
+    adapter._session.post = fake_post
+    items = adapter.quote({"destCode": "US", "destName": "美国", "pcs": 1, "actual": "10", "volcbm": "0.1",
+                           "packing": "WPX", "productLargeId": None})
+    assert len(items) == 3
+    login_url, login_data, login_hd = calls[0]
+    assert login_url == "http://120.78.213.250:21000/tms-saas-all/user/oms/login"
+    assert login_data == {"userNo": "BGGJ", "password": "$TIzNDU2", "companyNo": "", "domain": ""}
+    assert len(login_hd["sign"]) == 32 and login_hd["locale"] == "zhCN" and login_hd["version"] == "1.0"
+    # 登录请求的 token 头里 token 为 null
+    lt = login_hd["token"].replace("-", "a").replace("#", "c").replace("^", "x").replace("$", "M")
+    lt += "=" * (-len(lt) % 4)
+    lhdr = json.loads(base64.b64decode(lt))
+    assert lhdr["token"] is None and set(lhdr) == {"timestamp", "nonce", "token"}
+    q_url, q_data, q_hd = calls[1]
+    assert q_url == "http://120.78.213.250:21000/tms-saas-all/oms/bms/quoteObj/list"
+    # 收费重 = max(实重 10, 体积重 0.1CBM×1e6/6000=16.67)
+    assert q_data["destNo"] == "US" and q_data["weig"] == "16.67" and q_data["packing"] == "WPX"
+    assert q_data["includeNotUsing"] == "0" and q_data["statTime"].endswith(":00")
+    # 查价请求的 token 头里带上了登录拿到的 token
+    tk = q_hd["token"].replace("-", "a").replace("#", "c").replace("^", "x").replace("$", "M")
+    tk += "=" * (-len(tk) % 4)
+    hdr = json.loads(base64.b64decode(tk))
+    assert hdr["token"] == "TOK-1" and set(hdr) == {"timestamp", "nonce", "token"}
+    # 页签过滤
+    for plid, expect in [(1559, ["HKDHL代理价（欧洲最低申报180USD）"]),
+                         (1561, ["UPS进口到香港红单特惠价（5000）"]), (1469, ["美森海派专线"]), (1560, [])]:
+        got = adapter._apply_tab_filter(items, plid)
+        assert [x["productName"] for x in got] == expect
+
+
+def test_v5_login_failure_and_missing_dest(monkeypatch):
+    monkeypatch.setenv("YHT_USERNAME", "u")
+    monkeypatch.setenv("YHT_PASSWORD", "p")
+    adapter = create_adapter(get_cfg("yht"))
+    adapter._session.post = lambda *a, **k: FakeResp({"body": None, "result_code": 1, "message": "用户名或密码错误"})
+    with pytest.raises(QuoteError) as ei:
+        adapter.quote({"destCode": "US", "actual": "10", "volcbm": "0.1"})
+    assert "永恒泰登录失败" in str(ei.value) and "用户名或密码错误" in str(ei.value)
+    with pytest.raises(QuoteError) as ei:
+        adapter.quote({"destCode": "", "actual": "10"})
+    assert "需要目的地" in str(ei.value)
+    with pytest.raises(QuoteError) as ei:
+        adapter.quote({"destCode": "US", "actual": "0", "volcbm": "0"})
+    assert "实重或体积" in str(ei.value)
+
+
+def test_v5_missing_credentials(monkeypatch):
+    monkeypatch.delenv("HANGYU_USERNAME", raising=False)
+    monkeypatch.delenv("HANGYU_PASSWORD", raising=False)
+    adapter = KuajingV5Adapter(dict(get_cfg("hangyu")))
+    with pytest.raises(QuoteError) as ei:
+        adapter.quote({"destCode": "US", "actual": "10", "volcbm": "0.1"})
+    assert "未配置 航宇 账号" in str(ei.value) and "HANGYU_USERNAME" in str(ei.value)
+
+
+HAS_HANGYU = bool(os.environ.get("HANGYU_USERNAME") and os.environ.get("HANGYU_PASSWORD"))
+HAS_YHT = bool(os.environ.get("YHT_USERNAME") and os.environ.get("YHT_PASSWORD"))
+
+
+@pytest.mark.skipif(not HAS_HANGYU, reason="未设置 HANGYU_USERNAME / HANGYU_PASSWORD，跳过航宇实时测试")
+def test_hangyu_live_quote():
+    adapter = create_adapter(get_cfg("hangyu"))
+    items = adapter.quote({"productLargeId": None, "destCode": "US", "destName": "美国", "pcs": 1,
+                           "actual": "10", "volcbm": "0.1", "packing": "WPX"})
+    valid = [x for x in items if not (x.get("exception") or "").strip()]
+    assert len(items) >= 10 and len(valid) >= 10
+    for x in valid:
+        assert x["totalChargeStandard"] > 0 and x["productLargeName"] in {"DHL", "FEDEX", "UPS", "专线"}
+    cheapest = min(valid, key=lambda x: x["totalChargeStandard"])
+    print("\n[航宇实时] 渠道", len(items), "有效", len(valid), "最低总价", cheapest["totalChargeStandard"], cheapest["productName"])
+
+
+@pytest.mark.skipif(not HAS_YHT, reason="未设置 YHT_USERNAME / YHT_PASSWORD，跳过永恒泰实时测试")
+def test_yht_live_quote():
+    adapter = create_adapter(get_cfg("yht"))
+    items = adapter.quote({"productLargeId": None, "destCode": "US", "destName": "美国", "pcs": 1,
+                           "actual": "10", "volcbm": "0.1", "packing": "WPX"})
+    valid = [x for x in items if not (x.get("exception") or "").strip()]
+    assert len(items) >= 10 and len(valid) >= 10
+    cheapest = min(valid, key=lambda x: x["totalChargeStandard"])
+    print("\n[永恒泰实时] 渠道", len(items), "有效", len(valid), "最低总价", cheapest["totalChargeStandard"], cheapest["productName"])

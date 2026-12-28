@@ -11,6 +11,8 @@
 | `guanyu` | 冠誉 | `itdida` | 易抵达：https://gyqq.itdida.com/itdida-api | `GUANYU_` |
 | `lkl` | 乐凯龙 | `itdida` | 易抵达：https://lkl.itdida.com/itdida-api | `LKL_` |
 | `dtd` | 鼎泰达 | `kld` | 跨境Q5：https://dtdcn.intelink.net.cn（companyId 10447） | `DTD_` |
+| `hangyu` | 航宇 | `kuajingv5` | 跨境V5：http://120.78.213.250:21000 | `HANGYU_` |
+| `yht` | 永恒泰 | `kuajingv5` | 跨境V5：http://47.115.225.86:21000 | `YHT_` |
 
 > 冠誉、乐凯龙与祺胜·易抵达是同一套「易抵达跨境物流系统」（只是公司子域名不同），鼎泰达与凯利德是同一套「跨境Q5」平台（公司编号不同），所以直接复用现有适配器，按各自 `base_url` / `company` 区分，不需要新代码。
 > 每个系统的账号密码取环境变量 `<前缀>USERNAME` / `<前缀>PASSWORD`（如 `GUANYU_USERNAME` / `GUANYU_PASSWORD`），或写在本地文件 `config/systems.local.json`（已被 `.gitignore` 忽略，不会提交到公开仓库）。
@@ -204,7 +206,23 @@ docker run -d -p 8010:8010 \
 - 跨境Q5 平台的多公司支持：`adapters/kld.py` 的元数据缓存按系统 id 分文件（`data/meta/kld_meta.json`、`data/meta/dtd_meta.json`…），账号密码同样按系统 id 取环境变量；查价时把请求里的 `destCode`/`statCode`/`statName` 映射成该公司自己的 `destId`/`withStatId`（鼎泰达的元数据里仓库只有「总部」「打单客户」，没有「福永仓」，此时不传别家公司的 `withStatId`）。
 - 鼎泰达的 `/org/stat/calltable`（仓库列表）在登录后仍可能返回校验错误，此时仓库列表回退为配置里的 `warehouses`（不填则为空），不影响查价。
 
-### 4. 接入其他物流系统（type = generic_http）
+### 4. 航宇 / 永恒泰（跨境V5 平台，type = kuajingv5）
+
+`adapters/kuajingv5.py` 是从浏览器抓包还原的「跨境V5（TMS-SaaS）」平台适配器，航宇和永恒泰是同一平台的不同公司，只是 `base_url` 不同：
+
+1. **登录**：`POST {base}/tms-saas-all/user/oms/login`（表单 `userNo` / `password` / `companyNo` / `domain`）→ `body.token`（UUID）
+   - `password` = base64(密码) 再按 `a→- c→# x→^ M→$` 替换（如 `123456` → `$TIzNDU2`）
+2. **请求头**：
+   - `token` = base64(JSON `{timestamp, nonce, token}`) 再做同样的字符替换（登录时 `token` 为 `null`）
+   - `sign` = `MD5( base64( 按 key 排序的 "k=v&k=v" ) + 密钥 ).upper()`，参与签名的是 `{timestamp, nonce, version:"1.0", token}` + 表单字段（空值不参与）——**与凯利德·跨境Q5 是同一套算法和密钥**（已用抓包的登录/查价请求逐一复现验证）
+   - 其它头：`locale: zhCN`、`version: 1.0`、`Content-Type: application/x-www-form-urlencoded;charset=UTF-8`
+3. **查价**：`POST {base}/tms-saas-all/oms/bms/quoteObj/list`（表单）
+   字段：`destNo`=国家代码（如 US）、`weig`=收费重(KG)、`packing`=包装类型（WPX/DOC/PAK）、`reZip`=邮编、`goodsType`/`hubType`/`categoryType`/`businessType`=筛选（留空=全部）、`includeNotUsing=0`、`statTime`/`statTimeItem`=查询时间
+4. **字段映射**：`name→productName`、`code→productCode`、`categoryType/hubType→productLargeName`（UPS/DHL/FEDEX/专线 页签）、`hubType→productCategoryName`、`weig→weig`、`divSize→divSize`、`standardCharge→chargeYf`、`fuelRate→fuelRate`、`otherStandardFeeSum→otherfeeStandard`、`standardFeeSum→totalChargeStandard`（总费用）、`otherFeeUnitSum→totalChargeUnitSum`（单价）、`formulaView→formulaYf`、`quoteName→quoteGroupName`、`otherFeeList[]→otherfeeList`（`ardedName`/`feestandard`/`formula`/`descFormula`）
+5. **收费重近似**：跨境V5 的查价接口只接收一个 `weig`（收费重），没有长宽高/件数参数。适配器按 `收费重 = max(实重, 体积CBM×1e6÷6000)` 计算（除数可用配置 `vol_divisor` 改），与各家渠道自己的材积除数（响应里的 `divSize`，5000/5500/6000 等）会有差异，属于近似估算。
+6. 实测（美国，1 件 10KG 0.1CBM，WPX，收费重 16.67）：航宇 21 条渠道全部有效，最低「UPS进口到香港红单特惠价（5000）」841.0 元；永恒泰 62 条渠道全部有效，最低「CNU-19大陆UPS蓝5500…」1235.21 元。
+
+### 5. 接入其他物流系统（type = generic_http）
 
 **只需要在 `config/systems.json` 的 `systems` 数组里加一个 `generic_http` 配置**（完整模板见 `config/systems.example.json` 里的 `other_sys`），把 `enabled` 设为 `true` 重启服务即可。
 
@@ -255,7 +273,8 @@ docker run -d -p 8010:8010 \
 ├── adapters/
 │   ├── base.py             # 适配器基类、字段归一化、评分、排序
 │   ├── kld.py              # 跨境Q5 实时接口适配器（含 sign/token 算法）
-│   ├── itdida.py           # 祺胜·易抵达 实时接口适配器（含 websocket 推送、摘要头算法）
+│   ├── itdida.py           # 易抵达平台适配器（祺胜·易抵达 / 冠誉 / 乐凯龙，含 websocket 推送、摘要头算法）
+│   ├── kuajingv5.py        # 跨境V5 平台适配器（航宇 / 永恒泰，含 sign/token 算法）
 │   ├── generic.py          # 通用 HTTP 适配器（配置驱动，接入其他系统用）
 │   └── __init__.py         # 适配器注册：kld / itdida / generic_http
 ├── config/
@@ -276,6 +295,7 @@ docker run -d -p 8010:8010 \
 - 各家接口目前都没有可用的「参考时效」字段，页面显示「未设置时效」，时效分统一按 60 计。
 - 冠誉、乐凯龙与祺胜·易抵达是同一套易抵达平台的不同公司子域名，鼎泰达与凯利德是同一套跨境Q5 平台的不同公司；如果对方平台升级协议，适配器需要同步调整。
 - 鼎泰达的仓库只有「总部 / 打单客户」，没有凯利德的「福永仓」；查询时用鼎泰达自己的目的地编号（US → 199614），仓库不传别家公司的编号。
+- 跨境V5（航宇/永恒泰）的查价接口只接收一个「收费重」，适配器按 `max(实重, 体积CBM×1e6÷6000)` 折算（`vol_divisor` 可配），与各渠道自己的材积除数（5000/5500/6000 等）会有差异。
 - 易抵达按单件长宽高计抛，本系统只有总体积，用正方体近似（见上文），计费重可能比实际长条尺寸略大。
 - 易抵达有频控（短时间连续查价会返回「请求过于频繁」），适配器自动等待重试；一次查价约 5 秒，两个系统并行/顺序查询时页面等待时间约 6~8 秒。
 - 易抵达的查价会话/令牌只在内存中，服务重启后重新登录；账号密码只从环境变量或本地配置文件读取，不会写入代码。

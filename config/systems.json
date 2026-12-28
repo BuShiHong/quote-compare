@@ -56,6 +56,24 @@
       "system_code": "MMS.WEB.C",
       "username": "",
       "password": ""
+    },
+    {
+      "id": "hangyu",
+      "label": "航宇",
+      "type": "kuajingv5",
+      "enabled": true,
+      "base_url": "http://120.78.213.250:21000",
+      "username": "",
+      "password": ""
+    },
+    {
+      "id": "yht",
+      "label": "永恒泰",
+      "type": "kuajingv5",
+      "enabled": true,
+      "base_url": "http://47.115.225.86:21000",
+      "username": "",
+      "password": ""
     }
   ]
 }
