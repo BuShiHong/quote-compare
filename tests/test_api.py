@@ -719,12 +719,12 @@ def test_api_systems():
     r = client.get("/api/systems")
     assert r.status_code == 200
     systems = r.json()["systems"]
-    assert [s["id"] for s in systems] == ["kld", "itdida", "guanyu", "lkl", "dtd", "hangyu", "yht", "junhui", "chaorun"]
+    assert [s["id"] for s in systems] == ["kld", "itdida", "guanyu", "lkl", "dtd", "hangyu", "yht", "junhui", "chaorun", "yidai"]
     labels = {s["id"]: s["label"] for s in systems}
     assert labels["kld"] == "凯利德·跨境Q5" and labels["itdida"] == "祺胜·易抵达"
     assert labels["guanyu"] == "冠誉" and labels["lkl"] == "乐凯龙" and labels["dtd"] == "鼎泰达"
     assert labels["hangyu"] == "航宇" and labels["yht"] == "永恒泰" and labels["junhui"] == "均辉"
-    assert labels["chaorun"] == "超润"
+    assert labels["chaorun"] == "超润" and labels["yidai"] == "一代"
     assert all(s["enabled"] for s in systems)
 
 
@@ -748,10 +748,10 @@ def test_load_config_merges_local_credentials(tmp_path, monkeypatch):
     assert by_id["guanyu"]["label"] == "冠誉" and by_id["guanyu"]["base_url"] == "https://gyqq.itdida.com/itdida-api"
     assert by_id["kld"]["username"] == ""
     # 不在 systems.json 里的 id 被忽略，不会以「无 type 的系统」出现在页面上
-    assert "extra" not in by_id and [s["id"] for s in cfg["systems"]] == ["kld", "itdida", "guanyu", "lkl", "dtd", "hangyu", "yht", "junhui", "chaorun"]
+    assert "extra" not in by_id and [s["id"] for s in cfg["systems"]] == ["kld", "itdida", "guanyu", "lkl", "dtd", "hangyu", "yht", "junhui", "chaorun", "yidai"]
     # 没有本地文件时与 systems.json 完全一致
     monkeypatch.setattr(app_module, "LOCAL_CONFIG_PATH", tmp_path / "nope.json")
-    assert [s["id"] for s in app_module.load_config()["systems"]] == ["kld", "itdida", "guanyu", "lkl", "dtd", "hangyu", "yht", "junhui", "chaorun"]
+    assert [s["id"] for s in app_module.load_config()["systems"]] == ["kld", "itdida", "guanyu", "lkl", "dtd", "hangyu", "yht", "junhui", "chaorun", "yidai"]
 
 
 def test_itdida_multi_instance_origin_and_env(monkeypatch):
@@ -1560,3 +1560,199 @@ def test_chaorun_live_quote():
         assert x["totalChargeStandard"] > 0 and x["productLargeName"] in {"DHL", "FEDEX", "UPS", "专线"}
     cheapest = min(valid, key=lambda x: x["totalChargeStandard"])
     print("\n[超润实时] 渠道", len(items), "有效", len(valid), "最低总价", cheapest["totalChargeStandard"], cheapest["productName"])
+
+
+# ---------- 一代（erp.1st56.com OMS，type = yidai）适配器 ----------
+from adapters.yidai import YidaiAdapter, _jwt_payload, _percent  # noqa: E402
+
+
+def yidai_row(**over):
+    """合成的一代报价行（字段与真实 fetch-rows 响应一致，取自 US 10KG 抓包）。"""
+    it = {
+        "channel_name": "香港联邦美国小货价", "query_price_id": "2137480841943773184",
+        "freight_formula": "497.20000", "unit_freight": "49.72", "unit_conversion_amount": "88.71",
+        "origin": "中国香港", "surcharge_fee_name_list": "旺季附加费;进口处理费", "weight": "10.000",
+        "channel_code": "FHK14-ICP", "carrier": "FedEx", "conversion_amount": "887.05",
+        "freight_amount": "497.20", "quicker_order": "1902920800646168576", "fuel_rate": "38.25%",
+        "details": json.dumps({"priceDetailList": [
+            {"amount": 497.2, "feeName": "运费", "currency": "CNY", "fuelRate": "38.25%", "fuelAmount": 190.18,
+             "chargeableWeight": 10.0},
+            {"amount": 139.0, "feeName": "旺季附加费", "currency": "CNY", "fuelRate": "38.25%", "fuelAmount": 53.17,
+             "chargeableWeight": 10.0},
+            {"amount": 7.5, "feeName": "进口处理费", "currency": "CNY", "fuelRate": "0.00%", "fuelAmount": 0,
+             "chargeableWeight": 10.0},
+        ]}, ensure_ascii=False),
+        "volume_divisor": "5000", "id": "2137480841943773185", "freight_fuel_amount": "190.18",
+        "channel_remarks": "FHK14-ICP备注：\n1.渠道名称：FHK14-ICP\n2.材积除数：材积/5000",
+    }
+    it.update(over)
+    return it
+
+
+def test_yidai_percent_and_jwt_payload():
+    assert _percent("38.25%") == 0.3825 and _percent("0.00%") == 0.0 and _percent("1.39") == 1.39
+    assert _percent(None) is None and _percent("abc%") is None
+    # JWT 第二段是 base64url 的 JSON，取 org
+    payload = base64.urlsafe_b64encode(json.dumps({"org": "01", "sub": "x", "exp": 1}).encode()).decode().rstrip("=")
+    assert _jwt_payload("aaa." + payload + ".sig")["org"] == "01"
+    assert _jwt_payload("not-a-jwt") == {}
+
+
+def test_yidai_map_row():
+    row = YidaiAdapter._map_row(yidai_row(), "美国")
+    assert row["productName"] == "香港联邦美国小货价" and row["productCode"] == "FHK14-ICP"
+    assert row["productLargeName"] == "FEDEX" and row["productCategoryName"] == "FedEx"
+    assert row["weig"] == 10.0 and row["divSize"] == 5000.0 and row["chargeUnit"] == "KG"
+    assert row["chargeYf"] == 497.2 and row["chargeYfNoFuel"] == 497.2
+    assert row["fuelCharge"] == 190.18 and row["fuelRate"] == 0.3825
+    # 附加费 = 旺季(139+燃油53.17) + 进口处理费 7.5 = 199.67
+    assert row["otherfeeStandard"] == 199.67
+    assert [(f["ardedName"], f["charge"]) for f in row["otherfeeList"]] == [("旺季附加费", 192.17), ("进口处理费", 7.5)]
+    assert "燃油 53.17" in row["otherfeeList"][0]["remark"]
+    assert row["totalChargeStandard"] == 887.05 and row["totalChargeUnitSum"] == 88.71
+    assert row["standardCur"] == "CNY" and row["exception"] == ""
+    assert row["remarkList"][0].startswith("FHK14-ICP备注") and row["remarkList"][1] == "附加费：旺季附加费;进口处理费"
+    assert row["zoneSchemeZoneName"] == "中国香港"
+    # 专线页签（3PE 等非三大快递）
+    r2 = YidaiAdapter._map_row(yidai_row(carrier="3PE", channel_name="3PE Express 快递5000",
+                                          channel_code="3PE", conversion_amount="1036.00",
+                                          freight_amount="1036.00", freight_fuel_amount="0.00", fuel_rate="0.00%",
+                                          details=json.dumps({"priceDetailList": [
+                                              {"amount": 1036.0, "feeName": "运费", "currency": "CNY",
+                                               "fuelAmount": 0}]})), "美国")
+    assert r2["productLargeName"] == "专线" and r2["otherfeeStandard"] == 0.0 and r2["otherfeeList"] == []
+    nq = normalize_quote(row, "yidai", "一代")
+    score_quotes([nq])
+    assert nq["systemLabel"] == "一代" and nq["score"] is not None
+
+
+def test_yidai_quote_flow_mocked(monkeypatch):
+    monkeypatch.setenv("YIDAI_USERNAME", "0100090")
+    monkeypatch.setenv("YIDAI_PASSWORD", "pw")
+    adapter = create_adapter(get_cfg("yidai"))
+    assert isinstance(adapter, YidaiAdapter)
+    assert adapter.base_url == "https://erp.1st56.com" and adapter.username == "0100090"
+    payload = base64.urlsafe_b64encode(json.dumps({"org": "01", "sub": "x"}).encode()).decode().rstrip("=")
+    token = "eyJhbGciOiJIUzUxMiJ9." + payload + ".sig"
+    calls = []
+
+    def fake_post(url, data=None, headers=None, timeout=None):
+        calls.append((url, data, headers))
+        if url.endswith("/api/admin/login"):
+            return FakeResp({"code": 200, "msg": "操作成功", "data": token})
+        if url.endswith("/api/client-server/queryPrice/search"):
+            return FakeResp({"code": 200, "data": {"query_price_id": "Q-1"}})
+        return FakeResp({"code": 200, "data": {"data": [yidai_row(), yidai_row(
+            channel_name="香港DHL代理美国", channel_code="DHK01-US促销", carrier="DHL",
+            conversion_amount="778.00", unit_conversion_amount="77.80", freight_amount="581.00",
+            freight_fuel_amount="0.00", fuel_rate="0.00%", volume_divisor="5000",
+            details=json.dumps({"priceDetailList": [
+                {"amount": 581.0, "feeName": "运费", "currency": "CNY", "fuelAmount": 0},
+                {"amount": 197.0, "feeName": "旺季附加费", "currency": "CNY", "fuelAmount": 0}]}))],
+            "rowCount": 2}})
+
+    adapter._session.post = fake_post
+    items = adapter.quote({"destCode": "us", "destName": "美国", "pcs": 1, "actual": "10", "volcbm": "0.1",
+                           "packing": "WPX", "productLargeId": None})
+    assert len(items) == 2
+    url, data, hd = calls[0]
+    assert url == "https://erp.1st56.com/api/admin/login"
+    assert data == {"username": "0100090", "password": "pw"}
+    url, body, hd = calls[1]
+    assert url == "https://erp.1st56.com/api/client-server/queryPrice/search"
+    sent = json.loads(body.decode("utf-8"))
+    # 收费重 = max(实重 10, 0.1CBM×1e6/6000=16.67)
+    assert sent["countryCode"] == "US" and sent["weight"] == 16.67 and sent["countWeightType"] == "0"
+    assert sent["pagType"] == "1" and sent["quantity"] == 1 and sent["quotationType"] == "0"
+    assert sent["bussinessTypeList"] == ["0", "1", "2"] and sent["returnErrorFreight"] == 0
+    assert hd["authorization"] == token and hd["currentorg"] == "01" and hd["currentsys"] == "oms"
+    url, body, hd = calls[2]
+    assert url == "https://erp.1st56.com/api/itable/fetch-rows"
+    sent = json.loads(body.decode("utf-8"))
+    assert sent["tableId"] == "clientQueryprice" and sent["startRow"] == 0 and sent["endRow"] == 1000
+    assert sent["filterModel"]["query_price_id"]["values"] == ["Q-1"]
+    # 页签过滤
+    for plid, expect in [(1560, ["香港联邦美国小货价"]), (1559, ["香港DHL代理美国"]), (1561, []), (1469, [])]:
+        got = adapter._apply_tab_filter(items, plid)
+        assert [x["productName"] for x in got] == expect
+    # 文件 → pagType=0；已登录不重复登录
+    calls.clear()
+    adapter.quote({"destCode": "US", "actual": "5", "volcbm": "0", "packing": "DOC"})
+    assert len(calls) == 2 and json.loads(calls[0][1].decode("utf-8"))["pagType"] == "0"
+    assert json.loads(calls[0][1].decode("utf-8"))["weight"] == 5
+
+
+def test_yidai_relogin_and_failures(monkeypatch):
+    monkeypatch.setenv("YIDAI_USERNAME", "u")
+    monkeypatch.setenv("YIDAI_PASSWORD", "p")
+    adapter = create_adapter(get_cfg("yidai"))
+    payload = base64.urlsafe_b64encode(json.dumps({"org": "01"}).encode()).decode().rstrip("=")
+    token = "h." + payload + ".s"
+    seq = []
+
+    def fake_post(url, data=None, headers=None, timeout=None):
+        if url.endswith("/api/admin/login"):
+            seq.append("login")
+            return FakeResp({"code": 200, "data": token})
+        if url.endswith("/queryPrice/search"):
+            seq.append("search")
+            # 第一次查价返回 code=401（登录失效）→ 重登后第二次正常
+            if seq.count("search") == 1:
+                return FakeResp({"code": 401, "msg": "未登录"})
+            return FakeResp({"code": 200, "data": {"query_price_id": "Q-2"}})
+        seq.append("rows")
+        return FakeResp({"code": 200, "data": {"data": [yidai_row()], "rowCount": 1}})
+
+    adapter._session.post = fake_post
+    items = adapter.quote({"destCode": "US", "actual": "10", "volcbm": "0", "packing": "WPX"})
+    assert len(items) == 1
+    assert seq == ["login", "search", "login", "search", "rows"]
+
+    # 登录失败
+    adapter2 = create_adapter(get_cfg("yidai"))
+    adapter2._session.post = lambda *a, **k: FakeResp({"code": 500, "msg": "用户名或密码错误"})
+    with pytest.raises(QuoteError) as ei:
+        adapter2.quote({"destCode": "US", "actual": "10"})
+    assert "一代登录失败" in str(ei.value) and "用户名或密码错误" in str(ei.value)
+
+    # 查价失败（无可用渠道）
+    adapter3 = create_adapter(get_cfg("yidai"))
+    adapter3._token = token
+    adapter3._token_ts = 9e18
+    adapter3._session.post = lambda *a, **k: FakeResp({"code": 500, "msg": "无可用渠道！"})
+    with pytest.raises(QuoteError) as ei:
+        adapter3.quote({"destCode": "US", "actual": "10"})
+    assert "一代查价失败" in str(ei.value) and "无可用渠道" in str(ei.value)
+
+    # 参数校验
+    with pytest.raises(QuoteError) as ei:
+        adapter.quote({"destCode": "", "actual": "10"})
+    assert "需要目的地" in str(ei.value)
+    with pytest.raises(QuoteError) as ei:
+        adapter.quote({"destCode": "US", "actual": "0", "volcbm": "0"})
+    assert "实重或体积" in str(ei.value)
+
+
+def test_yidai_missing_credentials(monkeypatch):
+    monkeypatch.delenv("YIDAI_USERNAME", raising=False)
+    monkeypatch.delenv("YIDAI_PASSWORD", raising=False)
+    adapter = YidaiAdapter(dict(get_cfg("yidai")))
+    with pytest.raises(QuoteError) as ei:
+        adapter.quote({"destCode": "US", "actual": "10"})
+    assert "未配置 一代 账号" in str(ei.value) and "YIDAI_USERNAME" in str(ei.value)
+
+
+HAS_YIDAI = bool(os.environ.get("YIDAI_USERNAME") and os.environ.get("YIDAI_PASSWORD"))
+
+
+@pytest.mark.skipif(not HAS_YIDAI, reason="未设置 YIDAI_USERNAME / YIDAI_PASSWORD，跳过一代实时测试")
+def test_yidai_live_quote():
+    adapter = create_adapter(get_cfg("yidai"))
+    items = adapter.quote({"productLargeId": None, "destCode": "US", "destName": "美国", "pcs": 1,
+                           "actual": "10", "volcbm": "0.1", "packing": "WPX"})
+    valid = [x for x in items if not (x.get("exception") or "").strip()]
+    assert len(items) >= 5 and len(valid) >= 5
+    for x in valid:
+        assert x["totalChargeStandard"] > 0 and x["productLargeName"] in {"DHL", "FEDEX", "UPS", "专线"}
+    cheapest = min(valid, key=lambda x: x["totalChargeStandard"])
+    print("\n[一代实时] 渠道", len(items), "有效", len(valid), "最低总价", cheapest["totalChargeStandard"], cheapest["productName"])

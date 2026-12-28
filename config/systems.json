@@ -93,6 +93,16 @@
       "base_url": "https://chaorun.kingtrans.cn",
       "username": "",
       "password": ""
+    },
+    {
+      "id": "yidai",
+      "label": "一代",
+      "type": "yidai",
+      "enabled": true,
+      "base_url": "https://erp.1st56.com",
+      "username": "",
+      "password": "",
+      "vol_divisor": 6000
     }
   ]
 }

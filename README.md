@@ -15,6 +15,7 @@
 | `yht` | 永恒泰 | `kuajingv5` | 跨境V5：http://47.115.225.86:21000 | `YHT_` |
 | `junhui` | 均辉 | `junhui` | 均辉速递：https://www.hecny.cc（表单登录 + HTML 表格查价） | `JUNHUI_` |
 | `chaorun` | 超润 | `chaorun` | K5 客服系统：https://chaorun.kingtrans.cn（表单登录 + HTML 表格查价） | `CHAORUN_` |
+| `yidai` | 一代 | `yidai` | 一代 OMS：https://erp.1st56.com（JWT 登录 + 两步查价） | `YIDAI_` |
 
 > 冠誉、乐凯龙与祺胜·易抵达是同一套「易抵达跨境物流系统」（只是公司子域名不同），鼎泰达与凯利德是同一套「跨境Q5」平台（公司编号不同），所以直接复用现有适配器，按各自 `base_url` / `company` 区分，不需要新代码。
 > 每个系统的账号密码取环境变量 `<前缀>USERNAME` / `<前缀>PASSWORD`（如 `GUANYU_USERNAME` / `GUANYU_PASSWORD`），或写在本地文件 `config/systems.local.json`（已被 `.gitignore` 忽略，不会提交到公开仓库）。
@@ -255,7 +256,7 @@ docker run -d -p 8010:8010 \
 6. **结算重量**由对方按各渠道自己的材积除数（「材积除」列，5000/5800/6000/7000 等）从「实重 + 立方米」算出，不需要本地折算
 7. 实测（美国，1 件 10KG 0.1CBM，WPX，rwtype=1）：26 条渠道（UPS 25 / FEDEX 1），最低「大陆UPS红单7000」1103.02 元（结算重 14.5，单价 76.07），耗时约 2 秒
 
-### 7. 九系统融合实测（美国，1 件 10KG 0.1CBM，WPX）
+### 9. 十系统融合实测（美国，1 件 10KG 0.1CBM，WPX）
 
 | 系统 | 渠道数 | 有效数 |
 |---|---|---|
@@ -268,11 +269,28 @@ docker run -d -p 8010:8010 \
 | 永恒泰 | 62 | 62 |
 | 均辉 | 35 | 35 |
 | 超润 | 26 | 26 |
-| **合计** | **842** | **291** |
+| 一代 | 31 | 31 |
+| **合计** | **873** | **322** |
 
-最低总价 841.0 元（航宇「UPS进口到香港红单特惠价（5000）」，单价 50.45），一次全量查价约 26 秒（各家顺序查询，易抵达系 websocket 推送最慢）。
+最低总价 841.0 元（航宇「UPS进口到香港红单特惠价（5000）」，单价 50.45），一次全量查价约 39 秒（各家顺序查询，易抵达系 websocket 推送最慢）。
 
-### 7. 接入其他物流系统（type = generic_http）
+### 7. 一代（type = yidai）
+
+`adapters/yidai.py` 是从浏览器抓包还原的一代「OMS 运费查询」（https://erp.1st56.com ，Angular SPA，接口都走 `/api`）适配器：
+
+1. **登录**：`POST {base}/api/admin/login`（表单 `username` / `password`）→ `{code:200, data:"<JWT>"}`；后续请求带 `authorization: <JWT>`（不带 Bearer）、`currentorg: <JWT 里的 org，如 01>`、`currentsys: oms`
+2. **发起查价**：`POST {base}/api/client-server/queryPrice/search`（JSON）
+   `{"quotationType":"0","areaType":"0","countryCode":"US","city":null,"postcode":null,"amazonCode":null,"quantity":1,"countWeightType":"0","weight":10,"pagType":"1","bussinessTypeList":["0","1","2"],"time":null,"supplierId":null,"channelId":null,"pcsList":[],"recipientReq":{},"returnErrorFreight":0}`
+   - `countWeightType`：0 计费重(KG) / 1 方数(CBM)——实测方数模式返回「无可用渠道！」，所以统一用计费重
+   - `pagType`：0 文件 / 1 包裹 / 2 包裹袋（对应 WPX/DOC/PAK）；响应 `data.query_price_id`
+3. **取结果表**：`POST {base}/api/itable/fetch-rows`（JSON）`{"startRow":0,"endRow":1000,"tableId":"clientQueryprice","filterModel":{"query_price_id":{"type":"equals","filterType":"set","values":["<query_price_id>"]}}}` → `data.data[]` 每条一个渠道
+4. **字段映射**：`channel_name→productName`、`channel_code→productCode`、`carrier→productCategoryName / 页签`、`weight→weig`、`volume_divisor→divSize`、`freight_amount→chargeYf`、`freight_fuel_amount→fuelCharge`、`fuel_rate`（"38.25%"→0.3825）、`conversion_amount→totalChargeStandard`（折算总费用）、`unit_conversion_amount→totalChargeUnitSum`、`details.priceDetailList[]→otherfeeList`（除「运费」外的费用项，charge = amount + fuelAmount）、`otherfeeStandard = conversion_amount − freight_amount − freight_fuel_amount`、`channel_remarks→remarkList`、`standardCur=CNY`
+   - 实测：折算总费用 = 运费 + 运费燃油 + 各附加费（金额 + 燃油），逐条核对一致
+5. **页签归类**：carrier 含 DHL → DHL；FedEx → FEDEX；UPS → UPS；其余（3PE 等）→ 专线
+6. **收费重近似**：接口只收一个「计费重」，适配器按 `max(实重, 体积CBM×1e6÷6000)` 折算（`vol_divisor` 可配）
+7. 实测（美国，1 件 10KG 0.1CBM，WPX，收费重 16.67）：31 条渠道全部有效（FEDEX 15 / DHL 7 / UPS 7 / 专线 2），最低「韩国UPS美国大货特惠价/5500」1228.0 元，耗时约 2 秒
+
+### 8. 接入其他物流系统（type = generic_http）
 
 **只需要在 `config/systems.json` 的 `systems` 数组里加一个 `generic_http` 配置**（完整模板见 `config/systems.example.json` 里的 `other_sys`），把 `enabled` 设为 `true` 重启服务即可。
 
@@ -298,7 +316,7 @@ docker run -d -p 8010:8010 \
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/systems` | 已配置的数据来源列表（kld、itdida、guanyu、lkl、dtd、hangyu、yht、junhui、chaorun） |
+| GET | `/api/systems` | 已配置的数据来源列表（kld、itdida、guanyu、lkl、dtd、hangyu、yht、junhui、chaorun、yidai） |
 | GET | `/api/meta?system=kld` | 下拉选项数据（产品大类/转运仓/目的地/FBA 仓库/货物类型/包装类型）；页面只用 kld 的元数据，易抵达用 `destCode`/`destName` 查目的地 |
 | POST | `/api/quote` | 查价。请求体：`{systems:["kld","itdida"], productLargeId, destId, destCode, destName, withStatId, statCode, statName, pcs, actual, volcbm, packing, goodsTypes, reZip, reCity, reState, reAddr, sortType}`；返回每个系统的 `results`（含异常统计）+ 合并后的 `quotes`（带评分与最优标记）+ `aggregate` |
 
@@ -327,10 +345,11 @@ docker run -d -p 8010:8010 \
 │   ├── kuajingv5.py        # 跨境V5 平台适配器（航宇 / 永恒泰，含 sign/token 算法）
 │   ├── junhui.py           # 均辉适配器（表单登录 + HTML 表格解析）
 │   ├── chaorun.py          # 超润（K5 客服系统）适配器（表单登录 + HTML 表格解析）
+│   ├── yidai.py            # 一代（OMS 运费查询）适配器（JWT 登录 + queryPrice/search + fetch-rows）
 │   ├── generic.py          # 通用 HTTP 适配器（配置驱动，接入其他系统用）
-│   └── __init__.py         # 适配器注册：kld / itdida / kuajingv5 / junhui / chaorun / generic_http
+│   └── __init__.py         # 适配器注册：kld / itdida / kuajingv5 / junhui / chaorun / yidai / generic_http
 ├── config/
-│   ├── systems.json        # 数据来源配置（kld/itdida/guanyu/lkl/dtd/hangyu/yht/junhui/chaorun；账号密码留空，用环境变量或 systems.local.json）
+│   ├── systems.json        # 数据来源配置（kld/itdida/guanyu/lkl/dtd/hangyu/yht/junhui/chaorun/yidai；账号密码留空，用环境变量或 systems.local.json）
 │   ├── systems.local.json  # （本机创建，已 gitignore）本地账号密码，按 id 覆盖 systems.json
 │   └── systems.example.json# 各字段说明 + 其他系统模板
 ├── data/

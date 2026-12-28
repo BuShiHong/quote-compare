@@ -8,6 +8,7 @@ from .itdida import ItdidaAdapter
 from .kuajingv5 import KuajingV5Adapter
 from .junhui import JunhuiAdapter
 from .chaorun import ChaorunAdapter
+from .yidai import YidaiAdapter
 
 ADAPTER_TYPES = {
     "kld": KldAdapter,
@@ -16,6 +17,7 @@ ADAPTER_TYPES = {
     "kuajingv5": KuajingV5Adapter,
     "junhui": JunhuiAdapter,
     "chaorun": ChaorunAdapter,
+    "yidai": YidaiAdapter,
 }
 
 
