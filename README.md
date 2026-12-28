@@ -13,6 +13,7 @@
 | `dtd` | 鼎泰达 | `kld` | 跨境Q5：https://dtdcn.intelink.net.cn（companyId 10447） | `DTD_` |
 | `hangyu` | 航宇 | `kuajingv5` | 跨境V5：http://120.78.213.250:21000 | `HANGYU_` |
 | `yht` | 永恒泰 | `kuajingv5` | 跨境V5：http://47.115.225.86:21000 | `YHT_` |
+| `junhui` | 均辉 | `junhui` | 均辉速递：https://www.hecny.cc（表单登录 + HTML 表格查价） | `JUNHUI_` |
 
 > 冠誉、乐凯龙与祺胜·易抵达是同一套「易抵达跨境物流系统」（只是公司子域名不同），鼎泰达与凯利德是同一套「跨境Q5」平台（公司编号不同），所以直接复用现有适配器，按各自 `base_url` / `company` 区分，不需要新代码。
 > 每个系统的账号密码取环境变量 `<前缀>USERNAME` / `<前缀>PASSWORD`（如 `GUANYU_USERNAME` / `GUANYU_PASSWORD`），或写在本地文件 `config/systems.local.json`（已被 `.gitignore` 忽略，不会提交到公开仓库）。
@@ -199,7 +200,7 @@ docker run -d -p 8010:8010 \
 | 系统 | 类型 | 关键配置 | 实测（美国 1 件 10KG 0.1CBM） |
 |---|---|---|---|
 | 冠誉 | `itdida` | `base_url=https://gyqq.itdida.com/itdida-api`，`subdomain=gyqq`，Origin/Referer 按 base_url 自动推导 | 94 个渠道 / 17 条有效，最低「GF006-韩国联邦IE5000全区价」1267.63 |
-| 乐凯龙 | `itdida` | `base_url=https://lkl.itdida.com/itdida-api`，`subdomain=lkl` | 待账号密码齐全后验证 |
+| 乐凯龙 | `itdida` | `base_url=https://lkl.itdida.com/itdida-api`，`subdomain=lkl` | 99 个渠道 / 32 条有效，最低 1217.37 |
 | 鼎泰达 | `kld` | `base_url=https://dtdcn.intelink.net.cn`，`company=10447`，`company_id=10447`，`system_code=MMS.WEB.C` | 102 个渠道 / 11 条有效，最低「香港UPS蓝单6000小货」1125.45 |
 
 - 易抵达平台的多公司支持：`adapters/itdida.py` 的 `origin`/`referer` 由 `base_url` 推导，摘要头 `d` 里的 `subdomain` 取配置（或域名第一段），账号密码按系统 id 取 `<ID>_USERNAME`/`<ID>_PASSWORD`。
@@ -222,7 +223,21 @@ docker run -d -p 8010:8010 \
 5. **收费重近似**：跨境V5 的查价接口只接收一个 `weig`（收费重），没有长宽高/件数参数。适配器按 `收费重 = max(实重, 体积CBM×1e6÷6000)` 计算（除数可用配置 `vol_divisor` 改），与各家渠道自己的材积除数（响应里的 `divSize`，5000/5500/6000 等）会有差异，属于近似估算。
 6. 实测（美国，1 件 10KG 0.1CBM，WPX，收费重 16.67）：航宇 21 条渠道全部有效，最低「UPS进口到香港红单特惠价（5000）」841.0 元；永恒泰 62 条渠道全部有效，最低「CNU-19大陆UPS蓝5500…」1235.21 元。
 
-### 5. 接入其他物流系统（type = generic_http）
+### 5. 均辉（type = junhui）
+
+`adapters/junhui.py` 是从浏览器抓包还原的均辉速递（JSP 老站）适配器：
+
+1. **登录**：`POST {base}/operlogin`（表单 `name`=用户代码、`pwd`=密码）→ 返回后台框架页（含 `/welcome.htm` iframe）；会话靠 JSESSIONID cookie；失败时返回的仍是登录页（含 `loginForm` / `name="pwd"`），适配器据此判断登录失败
+2. **查价**：`POST {base}/straight/straightBestPrice/list.action`（表单，Referer 为 `/straight/PriceList.shtml`）
+   - 字段：`countCode`=国家代码（如 US）、`hawbTypeId`=2 包裹 / 1 文件（`packing=DOC` 时传 1）、`type`=ALL 所有渠道（可配 `channel_type`）、`wt`=重量 KG
+3. **响应是 JSP 渲染的 HTML 表格**（不是 JSON）：表头 12 列——序列、渠道代码、渠道名称、是否换发票、国家、重量、单价、挂号费、燃油率%、排仓费、旺季/紧急附加费、费用(含燃油)；每个数据行（`<tr class="text-c">`，12 个 `<td>`）后面紧跟一个 `<tr class="text-l" style="display:none">` 的「说明：…」备注，取作 `remarkList`
+4. **字段映射**：`code→productCode`、`name→productName`、`feeCols 单价×重量→chargeYf`、`燃油率%→fuelRate`、`挂号费+排仓费+旺季/紧急附加费→otherfeeStandard / otherfeeList`、`费用(含燃油)→totalChargeStandard`、`费用(含燃油)÷重量→totalChargeUnitSum`、`standardCur=RMB`
+   - 实测（US、20KG）：费用(含燃油) ≈ 单价×重量 + 挂号费 + 排仓费 + 旺季/紧急附加费（误差 < 0.1 元，页面四舍五入），说明「单价」本身已含燃油（燃油率% 仅作展示），所以 `fuelCharge` 留空
+5. **页签归类**：渠道代码/名称含 DHL → DHL；FEDEX / 联邦 → FEDEX；UPS → UPS；其余 → 专线
+6. **收费重近似**：页面只收一个「重量 KG」，适配器按 `收费重 = max(实重, 体积CBM×1e6÷6000)` 计算（`vol_divisor` 可配）
+7. 实测（美国，1 件 10KG 0.1CBM，WPX，收费重 16.67）：35 条渠道（FEDEX 32 / UPS 2 / DHL 1），最低「(美西) 香港联邦代理FEDI(IE)报价」1232.92 元（单价 73.96）
+
+### 6. 接入其他物流系统（type = generic_http）
 
 **只需要在 `config/systems.json` 的 `systems` 数组里加一个 `generic_http` 配置**（完整模板见 `config/systems.example.json` 里的 `other_sys`），把 `enabled` 设为 `true` 重启服务即可。
 
@@ -248,7 +263,7 @@ docker run -d -p 8010:8010 \
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/systems` | 已配置的数据来源列表（kld、itdida、guanyu、lkl、dtd） |
+| GET | `/api/systems` | 已配置的数据来源列表（kld、itdida、guanyu、lkl、dtd、hangyu、yht、junhui） |
 | GET | `/api/meta?system=kld` | 下拉选项数据（产品大类/转运仓/目的地/FBA 仓库/货物类型/包装类型）；页面只用 kld 的元数据，易抵达用 `destCode`/`destName` 查目的地 |
 | POST | `/api/quote` | 查价。请求体：`{systems:["kld","itdida"], productLargeId, destId, destCode, destName, withStatId, statCode, statName, pcs, actual, volcbm, packing, goodsTypes, reZip, reCity, reState, reAddr, sortType}`；返回每个系统的 `results`（含异常统计）+ 合并后的 `quotes`（带评分与最优标记）+ `aggregate` |
 
@@ -275,10 +290,11 @@ docker run -d -p 8010:8010 \
 │   ├── kld.py              # 跨境Q5 实时接口适配器（含 sign/token 算法）
 │   ├── itdida.py           # 易抵达平台适配器（祺胜·易抵达 / 冠誉 / 乐凯龙，含 websocket 推送、摘要头算法）
 │   ├── kuajingv5.py        # 跨境V5 平台适配器（航宇 / 永恒泰，含 sign/token 算法）
+│   ├── junhui.py           # 均辉适配器（表单登录 + HTML 表格解析）
 │   ├── generic.py          # 通用 HTTP 适配器（配置驱动，接入其他系统用）
-│   └── __init__.py         # 适配器注册：kld / itdida / generic_http
+│   └── __init__.py         # 适配器注册：kld / itdida / kuajingv5 / junhui / generic_http
 ├── config/
-│   ├── systems.json        # 数据来源配置（kld/itdida/guanyu/lkl/dtd；账号密码留空，用环境变量或 systems.local.json）
+│   ├── systems.json        # 数据来源配置（kld/itdida/guanyu/lkl/dtd/hangyu/yht/junhui；账号密码留空，用环境变量或 systems.local.json）
 │   ├── systems.local.json  # （本机创建，已 gitignore）本地账号密码，按 id 覆盖 systems.json
 │   └── systems.example.json# 各字段说明 + 其他系统模板
 ├── data/
