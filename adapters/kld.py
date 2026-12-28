@@ -30,7 +30,7 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36")
 
 ROOT = Path(__file__).resolve().parent.parent
-META_CACHE = ROOT / "data" / "meta" / "kld_meta.json"
+META_DIR = ROOT / "data" / "meta"
 META_TTL_SECONDS = 12 * 3600
 
 
@@ -69,9 +69,13 @@ class KldAdapter(BaseAdapter):
         self.company = str(cfg.get("company", "10494"))
         self.company_id = int(cfg.get("company_id", self.company))
         self.system_code = cfg.get("system_code", "MMS.WEB.C")
+        # 同一套「跨境Q5」平台被多家货代使用（kld / dtdcn …）：元数据缓存按系统 id 分文件，
+        # 账号密码按系统 id 取环境变量 <ID>_USERNAME / <ID>_PASSWORD（kld → KLD_*）。
+        self.env_prefix = cfg.get("env_prefix") or self.id.upper()
+        self.meta_cache = META_DIR / f"{self.id}_meta.json"
         # 账号密码优先读配置；配置文件里留空时从环境变量读取（避免把凭据写进文件）
-        self.username = cfg.get("username") or os.environ.get("KLD_USERNAME", "")
-        self.password = str(cfg.get("password") or os.environ.get("KLD_PASSWORD", ""))
+        self.username = cfg.get("username") or os.environ.get(self.env_prefix + "_USERNAME", "")
+        self.password = str(cfg.get("password") or os.environ.get(self.env_prefix + "_PASSWORD", ""))
         self._lock = threading.Lock()
         self._token: str | None = None
         self._token_ts: float = 0.0
@@ -125,7 +129,8 @@ class KldAdapter(BaseAdapter):
             if not force and self._token and (time.time() - self._token_ts) < 6 * 3600:
                 return
             if not self.username:
-                raise QuoteError("未配置 kld 账号（config/systems.json → username/password）")
+                raise QuoteError(f"未配置 {self.id} 账号（config/systems.json → username/password 或环境变量 "
+                                 f"{self.env_prefix}_USERNAME/{self.env_prefix}_PASSWORD）")
             passwd_b64 = base64.b64encode(self.password.encode("utf-8")).decode("ascii")
             j = self._post("/usr/user/login/passwd", {
                 "company": self.company,
@@ -155,10 +160,10 @@ class KldAdapter(BaseAdapter):
         if self._meta_cache and (time.time() - self._meta_ts) < META_TTL_SECONDS:
             return self._meta_cache
         # 先读本地缓存
-        if META_CACHE.exists():
+        if self.meta_cache.exists():
             try:
-                cached = json.loads(META_CACHE.read_text(encoding="utf-8"))
-                if cached and (time.time() - META_CACHE.stat().st_mtime) < META_TTL_SECONDS:
+                cached = json.loads(self.meta_cache.read_text(encoding="utf-8"))
+                if cached and (time.time() - self.meta_cache.stat().st_mtime) < META_TTL_SECONDS:
                     self._meta_cache = cached
                     self._meta_ts = time.time()
                     return cached
@@ -166,14 +171,14 @@ class KldAdapter(BaseAdapter):
                 pass
         try:
             meta = self._fetch_meta_remote()
-            META_CACHE.parent.mkdir(parents=True, exist_ok=True)
-            META_CACHE.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+            self.meta_cache.parent.mkdir(parents=True, exist_ok=True)
+            self.meta_cache.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
             self._meta_cache = meta
             self._meta_ts = time.time()
             return meta
         except Exception:
-            if META_CACHE.exists():
-                cached = json.loads(META_CACHE.read_text(encoding="utf-8"))
+            if self.meta_cache.exists():
+                cached = json.loads(self.meta_cache.read_text(encoding="utf-8"))
                 self._meta_cache = cached
                 self._meta_ts = time.time()
                 return cached
@@ -192,9 +197,13 @@ class KldAdapter(BaseAdapter):
         fba = [{"id": x.get("id"), "destId": x.get("destId"), "destCode": x.get("destCode", ""),
                 "destName": x.get("destName", ""), "whCode": x.get("whCode", ""), "whName": x.get("whName", "")}
                for x in (d.get("fbaWhEsDTOS") or []) if x.get("whCode")]
-        st = self._get("/org/stat/calltable")
-        warehouses = [{"id": x.get("id"), "code": x.get("statCode", ""), "name": x.get("statName", "")}
-                      for x in (st.get("data") or []) if x.get("statType") == "ZYC"]
+        try:
+            st = self._get("/org/stat/calltable")
+            warehouses = [{"id": x.get("id"), "code": x.get("statCode", ""), "name": x.get("statName", "")}
+                          for x in (st.get("data") or []) if x.get("statType") == "ZYC"]
+        except QuoteError:
+            # 个别公司（如鼎泰达）该接口校验不同；仓库列表可由配置提供，不影响目的地/产品大类
+            warehouses = self.cfg.get("warehouses") or []
         goods = self.cfg.get("goodsTypes") or [
             {"code": "PH", "name": "普货"}, {"code": "DD", "name": "带电"},
             {"code": "NZDC", "name": "内置电池(NZDC)"}, {"code": "PTDC", "name": "配套电池(PTDC)"},
@@ -213,28 +222,62 @@ class KldAdapter(BaseAdapter):
         }
 
     # ---------- 查价 ----------
+    def _resolve_ids(self, req: dict) -> tuple:
+        """不同公司（kld / dtdcn …）的目的地 id、仓库 id 各自独立：
+        前端传来的 destId/withStatId 是 kld 的编号，这里按 destCode / statCode / statName
+        在各自公司的元数据里重新映射；映射不到就沿用请求里的值。"""
+        dest_id = req.get("destId")
+        stat_id = req.get("withStatId")
+        dest_code = str(req.get("destCode") or "").strip().upper()
+        stat_code = str(req.get("statCode") or "").strip().upper()
+        stat_name = str(req.get("statName") or "").strip()
+        try:
+            meta = self.meta()
+        except Exception:  # noqa: BLE001
+            return dest_id, stat_id
+        if dest_code:
+            for d in meta.get("destinations") or []:
+                if str(d.get("destCode") or "").strip().upper() == dest_code and d.get("id") is not None:
+                    dest_id = d["id"]
+                    break
+        for w in meta.get("warehouses") or []:
+            w_code = str(w.get("code") or "").strip().upper()
+            w_name = str(w.get("name") or "").strip()
+            if (stat_code and w_code == stat_code) or (stat_name and w_name == stat_name):
+                if w.get("id") is not None:
+                    stat_id = w["id"]
+                break
+        else:
+            # 本公司没有这个仓库（例如鼎泰达只有「总部/打单客户」）：不能用别家公司的 withStatId
+            if self.id != "kld":
+                stat_id = self.cfg.get("default_warehouse_id")
+        return dest_id, stat_id
+
     def quote(self, req: dict) -> list[dict]:
         self._ensure_login()
+        dest_id, stat_id = self._resolve_ids(req)
+        # kld 账号的会员/业务员默认值只对 kld 生效；其他公司以 /mms/member/login 返回为准
+        is_kld = self.id == "kld"
         body = {
             "pcs": req.get("pcs", 1),
             "volcbm": str(req.get("volcbm", "")),
             "actual": str(req.get("actual", "")),
             "goodsTypes": req.get("goodsTypes") or ["PH"],
             "productCategoryIds": req.get("productCategoryIds"),
-            "destId": req.get("destId"),
+            "destId": dest_id,
             "reWhCode": req.get("reWhCode") or "",
             "packing": req.get("packing") or "WPX",
             "productLargeId": req.get("productLargeId"),
             "productIds": [],
-            "withStatId": req.get("withStatId"),
+            "withStatId": stat_id,
             "quoteScene": "GENERAL",
             "standardCur": "CNY",
             "pcsList": req.get("pcsList") or [],
             "originalPcsList": [],
-            "membershipId": self._member.get("id") or self.cfg.get("membership_id", 165383),
+            "membershipId": self._member.get("id") or self.cfg.get("membership_id", 165383 if is_kld else None),
             "sortType": req.get("sortType") or "PRICE",
-            "saleStatId": self._member.get("saleStatId") or self.cfg.get("sale_stat_id", req.get("withStatId")),
-            "salesUserId": self._member.get("maintenanceUserId") or self.cfg.get("sales_user_id", 24324),
+            "saleStatId": self._member.get("saleStatId") or self.cfg.get("sale_stat_id", stat_id),
+            "salesUserId": self._member.get("maintenanceUserId") or self.cfg.get("sales_user_id", 24324 if is_kld else None),
             "systemCode": self.system_code,
             "reZip": req.get("reZip") or "",
             "reCity": req.get("reCity") or "",

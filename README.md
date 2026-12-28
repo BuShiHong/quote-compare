@@ -2,12 +2,18 @@
 
 仿照「跨境Q5（kld.intelink.net.cn）」报价查询做的多物流系统查价比价工具：Python 后端（FastAPI）+ 原生网页前端，同时实时查询多个物流系统的报价，合并到一张表里按产品类目筛选、按总价/综合评分排序，并自动标出最优报价。
 
-当前已接入两个**实时**数据源，没有离线样本：
+当前已接入以下**实时**数据源，没有离线样本：
 
-| id | 名称 | 类型 | 接口 |
-|---|---|---|---|
-| `kld` | 凯利德·跨境Q5 | `kld`（专用适配器） | https://kld.intelink.net.cn |
-| `itdida` | 祺胜·易抵达 | `itdida`（专用适配器） | https://qsh.itdida.com/itdida-api（登录后走 websocket 推送结果） |
+| id | 名称 | 类型 | 平台 / 接口 | 环境变量前缀 |
+|---|---|---|---|---|
+| `kld` | 凯利德·跨境Q5 | `kld` | 跨境Q5：https://kld.intelink.net.cn | `KLD_` |
+| `itdida` | 祺胜·易抵达 | `itdida` | 易抵达：https://qsh.itdida.com/itdida-api（websocket 推送结果） | `ITDIDA_` |
+| `guanyu` | 冠誉 | `itdida` | 易抵达：https://gyqq.itdida.com/itdida-api | `GUANYU_` |
+| `lkl` | 乐凯龙 | `itdida` | 易抵达：https://lkl.itdida.com/itdida-api | `LKL_` |
+| `dtd` | 鼎泰达 | `kld` | 跨境Q5：https://dtdcn.intelink.net.cn（companyId 10447） | `DTD_` |
+
+> 冠誉、乐凯龙与祺胜·易抵达是同一套「易抵达跨境物流系统」（只是公司子域名不同），鼎泰达与凯利德是同一套「跨境Q5」平台（公司编号不同），所以直接复用现有适配器，按各自 `base_url` / `company` 区分，不需要新代码。
+> 每个系统的账号密码取环境变量 `<前缀>USERNAME` / `<前缀>PASSWORD`（如 `GUANYU_USERNAME` / `GUANYU_PASSWORD`），或写在本地文件 `config/systems.local.json`（已被 `.gitignore` 忽略，不会提交到公开仓库）。
 
 ## 功能一览
 
@@ -38,16 +44,31 @@
 ```bash
 cd D:/杂任务/报价比价系统
 
-# 两个系统的账号密码用环境变量传入，避免写进文件
-# Windows PowerShell：$env:KLD_USERNAME="你的账号"; $env:KLD_PASSWORD="你的密码"; $env:ITDIDA_USERNAME="你的账号"; $env:ITDIDA_PASSWORD="你的密码"
+# 方式一：环境变量（每个系统一对 <前缀>USERNAME / <前缀>PASSWORD，前缀见上表：KLD_ ITDIDA_ GUANYU_ LKL_ DTD_）
+# Windows PowerShell：$env:KLD_USERNAME="你的账号"; $env:KLD_PASSWORD="你的密码"; ...
 KLD_USERNAME=... KLD_PASSWORD=... ITDIDA_USERNAME=... ITDIDA_PASSWORD=... python -m uvicorn app:app --host 127.0.0.1 --port 8010
+
+# 方式二（推荐本机使用）：把账号密码写进 config/systems.local.json（不会提交到 GitHub），直接启动
+python -m uvicorn app:app --host 127.0.0.1 --port 8010
+```
+
+`config/systems.local.json` 的格式（按 `id` 覆盖 `config/systems.json` 里对应系统的 `username` / `password`，没列出的系统用环境变量或留空）：
+
+```json
+{
+  "systems": [
+    {"id": "guanyu", "username": "账号", "password": "密码"},
+    {"id": "dtd", "username": "账号", "password": "密码"}
+  ]
+}
 ```
 
 然后浏览器打开 <http://127.0.0.1:8010/>。
 
-- 不设置某家的环境变量也可以启动：那一家在查价时会报「未配置 … 账号」，另一家不受影响。
-- 也可以直接在 `config/systems.json` 的对应项里填 `username` / `password`（明文，注意保管）。
+- 不设置某家的环境变量也可以启动：那一家在查价时会报「未配置 … 账号」，其他系统不受影响。
+- 也可以直接在 `config/systems.json` 的对应项里填 `username` / `password`（明文，且这个文件是公开仓库的一部分，**不要把真实账号密码写进去**）。
 - 易抵达是 websocket 推送结果的异步查价，一次查价约 5 秒（97 个渠道全部返回后才结束）；短时间连续查询可能被对方限流（HTTP 500「请求过于频繁」），适配器会自动等待后重试（最多 3 次）。
+- 鼎泰达的 `destId` / `withStatId` 与凯利德不同：适配器会按 `destCode`（如 `US`）和仓库名/编码在鼎泰达自己的元数据里重新映射（美国 → 199614；鼎泰达没有「福永仓」，仓库用鼎泰达自己的默认值），不会把凯利德的编号直接发过去。
 
 运行测试：
 
@@ -55,7 +76,8 @@ KLD_USERNAME=... KLD_PASSWORD=... ITDIDA_USERNAME=... ITDIDA_PASSWORD=... python
 # 纯离线（合成数据 + mock）：实时用例会自动跳过
 python -m pytest tests -q
 
-# 带上实时用例（kld 需要 KLD_USERNAME/KLD_PASSWORD；易抵达需要 ITDIDA_USERNAME/ITDIDA_PASSWORD；双系统融合需要四个都有）
+# 带上实时用例（kld 需要 KLD_USERNAME/KLD_PASSWORD；易抵达需要 ITDIDA_USERNAME/ITDIDA_PASSWORD；
+# 双系统融合需要四个都有；冠誉需要 GUANYU_USERNAME/GUANYU_PASSWORD；鼎泰达需要 DTD_USERNAME/DTD_PASSWORD）
 KLD_USERNAME=... KLD_PASSWORD=... ITDIDA_USERNAME=... ITDIDA_PASSWORD=... python -m pytest tests -q
 ```
 
@@ -168,7 +190,21 @@ docker run -d -p 8010:8010 \
 
 **已知近似**：易抵达按「单件长宽高」计抛，而本系统的查询条件只有总体积（CBM）。适配器把每件体积折算成正方体边长（`边长 = (体积cm³ ÷ 件数)^(1/3)`，保留 2 位小数）填进 `unitModelList`，单件重量 = 实重 ÷ 件数。所以计费重/总价与在易抵达页面手填「100×100×10」这类长条尺寸会略有差异；按正方体算的计费重通常不小于真实尺寸，属于偏保守的估算。
 
-### 3. 接入其他物流系统（type = generic_http）
+### 3. 冠誉 / 乐凯龙 / 鼎泰达（复用现有适配器）
+
+这三家分别是前面两个平台的其它公司租户，登录、查价协议完全相同，只是配置不同：
+
+| 系统 | 类型 | 关键配置 | 实测（美国 1 件 10KG 0.1CBM） |
+|---|---|---|---|
+| 冠誉 | `itdida` | `base_url=https://gyqq.itdida.com/itdida-api`，`subdomain=gyqq`，Origin/Referer 按 base_url 自动推导 | 94 个渠道 / 17 条有效，最低「GF006-韩国联邦IE5000全区价」1267.63 |
+| 乐凯龙 | `itdida` | `base_url=https://lkl.itdida.com/itdida-api`，`subdomain=lkl` | 待账号密码齐全后验证 |
+| 鼎泰达 | `kld` | `base_url=https://dtdcn.intelink.net.cn`，`company=10447`，`company_id=10447`，`system_code=MMS.WEB.C` | 102 个渠道 / 11 条有效，最低「香港UPS蓝单6000小货」1125.45 |
+
+- 易抵达平台的多公司支持：`adapters/itdida.py` 的 `origin`/`referer` 由 `base_url` 推导，摘要头 `d` 里的 `subdomain` 取配置（或域名第一段），账号密码按系统 id 取 `<ID>_USERNAME`/`<ID>_PASSWORD`。
+- 跨境Q5 平台的多公司支持：`adapters/kld.py` 的元数据缓存按系统 id 分文件（`data/meta/kld_meta.json`、`data/meta/dtd_meta.json`…），账号密码同样按系统 id 取环境变量；查价时把请求里的 `destCode`/`statCode`/`statName` 映射成该公司自己的 `destId`/`withStatId`（鼎泰达的元数据里仓库只有「总部」「打单客户」，没有「福永仓」，此时不传别家公司的 `withStatId`）。
+- 鼎泰达的 `/org/stat/calltable`（仓库列表）在登录后仍可能返回校验错误，此时仓库列表回退为配置里的 `warehouses`（不填则为空），不影响查价。
+
+### 4. 接入其他物流系统（type = generic_http）
 
 **只需要在 `config/systems.json` 的 `systems` 数组里加一个 `generic_http` 配置**（完整模板见 `config/systems.example.json` 里的 `other_sys`），把 `enabled` 设为 `true` 重启服务即可。
 
@@ -194,11 +230,11 @@ docker run -d -p 8010:8010 \
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/systems` | 已配置的数据来源列表（kld、itdida） |
+| GET | `/api/systems` | 已配置的数据来源列表（kld、itdida、guanyu、lkl、dtd） |
 | GET | `/api/meta?system=kld` | 下拉选项数据（产品大类/转运仓/目的地/FBA 仓库/货物类型/包装类型）；页面只用 kld 的元数据，易抵达用 `destCode`/`destName` 查目的地 |
 | POST | `/api/quote` | 查价。请求体：`{systems:["kld","itdida"], productLargeId, destId, destCode, destName, withStatId, statCode, statName, pcs, actual, volcbm, packing, goodsTypes, reZip, reCity, reState, reAddr, sortType}`；返回每个系统的 `results`（含异常统计）+ 合并后的 `quotes`（带评分与最优标记）+ `aggregate` |
 
-`systems` 不传或传空数组时不查任何系统。查易抵达时目的地用 `destCode`/`destName`（如 `US` / `美国`），kld 用 `destId`/`withStatId`。
+`systems` 不传或传空数组时不查任何系统。查易抵达平台（祺胜/冠誉/乐凯龙）时目的地用 `destCode`/`destName`（如 `US` / `美国`）；跨境Q5 平台（凯利德/鼎泰达）用 `destId`/`withStatId`，鼎泰达会按 `destCode`/`statCode`/`statName` 自动换算成自己的编号。
 
 ## 目录结构
 
@@ -223,10 +259,11 @@ docker run -d -p 8010:8010 \
 │   ├── generic.py          # 通用 HTTP 适配器（配置驱动，接入其他系统用）
 │   └── __init__.py         # 适配器注册：kld / itdida / generic_http
 ├── config/
-│   ├── systems.json        # 数据来源配置（kld + itdida；账号密码留空，用环境变量）
+│   ├── systems.json        # 数据来源配置（kld/itdida/guanyu/lkl/dtd；账号密码留空，用环境变量或 systems.local.json）
+│   ├── systems.local.json  # （本机创建，已 gitignore）本地账号密码，按 id 覆盖 systems.json
 │   └── systems.example.json# 各字段说明 + 其他系统模板
 ├── data/
-│   └── meta/kld_meta.json  # 产品大类/仓库/目的地/FBA 仓库元数据缓存
+│   └── meta/*.json         # 产品大类/仓库/目的地/FBA 仓库元数据缓存（按系统 id 分文件，如 kld_meta.json、dtd_meta.json）
 ├── static/
 │   └── index.html / app.js / style.css
 ├── docs/
@@ -236,7 +273,9 @@ docker run -d -p 8010:8010 \
 
 ## 已知限制
 
-- 两家接口目前都没有可用的「参考时效」字段，页面显示「未设置时效」，时效分统一按 60 计。
+- 各家接口目前都没有可用的「参考时效」字段，页面显示「未设置时效」，时效分统一按 60 计。
+- 冠誉、乐凯龙与祺胜·易抵达是同一套易抵达平台的不同公司子域名，鼎泰达与凯利德是同一套跨境Q5 平台的不同公司；如果对方平台升级协议，适配器需要同步调整。
+- 鼎泰达的仓库只有「总部 / 打单客户」，没有凯利德的「福永仓」；查询时用鼎泰达自己的目的地编号（US → 199614），仓库不传别家公司的编号。
 - 易抵达按单件长宽高计抛，本系统只有总体积，用正方体近似（见上文），计费重可能比实际长条尺寸略大。
 - 易抵达有频控（短时间连续查价会返回「请求过于频繁」），适配器自动等待重试；一次查价约 5 秒，两个系统并行/顺序查询时页面等待时间约 6~8 秒。
 - 易抵达的查价会话/令牌只在内存中，服务重启后重新登录；账号密码只从环境变量或本地配置文件读取，不会写入代码。

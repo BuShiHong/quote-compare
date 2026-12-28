@@ -5,6 +5,8 @@
 - kld 实时：需要环境变量 KLD_USERNAME / KLD_PASSWORD
 - 祺胜·易抵达 实时：需要环境变量 ITDIDA_USERNAME / ITDIDA_PASSWORD
 - 双系统融合实时：以上四个环境变量都要有
+- 冠誉 实时：需要 GUANYU_USERNAME / GUANYU_PASSWORD
+- 鼎泰达 实时：需要 DTD_USERNAME / DTD_PASSWORD
 """
 import hashlib
 import json
@@ -714,10 +716,114 @@ def test_api_systems():
     r = client.get("/api/systems")
     assert r.status_code == 200
     systems = r.json()["systems"]
-    assert [s["id"] for s in systems] == ["kld", "itdida"]
+    assert [s["id"] for s in systems] == ["kld", "itdida", "guanyu", "lkl", "dtd"]
     labels = {s["id"]: s["label"] for s in systems}
     assert labels["kld"] == "凯利德·跨境Q5" and labels["itdida"] == "祺胜·易抵达"
+    assert labels["guanyu"] == "冠誉" and labels["lkl"] == "乐凯龙" and labels["dtd"] == "鼎泰达"
     assert all(s["enabled"] for s in systems)
+
+
+def test_config_has_no_plaintext_credentials():
+    """公开仓库里的 systems.json 不允许出现明文账号密码（凭据只走环境变量或本地 systems.local.json）。"""
+    for s in load_systems_cfg():
+        assert s.get("username") in ("", None), f"{s['id']} 的 username 不应写进 systems.json"
+        assert s.get("password") in ("", None), f"{s['id']} 的 password 不应写进 systems.json"
+
+
+def test_load_config_merges_local_credentials(tmp_path, monkeypatch):
+    local = tmp_path / "systems.local.json"
+    local.write_text(json.dumps({"systems": [
+        {"id": "guanyu", "username": "u1", "password": "p1"},
+        {"id": "extra", "label": "新增系统", "type": "itdida", "enabled": True},
+    ]}, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr(app_module, "LOCAL_CONFIG_PATH", local)
+    cfg = app_module.load_config()
+    by_id = {s["id"]: s for s in cfg["systems"]}
+    assert by_id["guanyu"]["username"] == "u1" and by_id["guanyu"]["password"] == "p1"
+    assert by_id["guanyu"]["label"] == "冠誉" and by_id["guanyu"]["base_url"] == "https://gyqq.itdida.com/itdida-api"
+    assert by_id["kld"]["username"] == ""
+    # 不在 systems.json 里的 id 被忽略，不会以「无 type 的系统」出现在页面上
+    assert "extra" not in by_id and [s["id"] for s in cfg["systems"]] == ["kld", "itdida", "guanyu", "lkl", "dtd"]
+    # 没有本地文件时与 systems.json 完全一致
+    monkeypatch.setattr(app_module, "LOCAL_CONFIG_PATH", tmp_path / "nope.json")
+    assert [s["id"] for s in app_module.load_config()["systems"]] == ["kld", "itdida", "guanyu", "lkl", "dtd"]
+
+
+def test_itdida_multi_instance_origin_and_env(monkeypatch):
+    """冠誉/乐凯龙复用 itdida 适配器：Origin/Referer 按各自 base_url 推导，账号取 <ID>_USERNAME/<ID>_PASSWORD。"""
+    monkeypatch.setenv("GUANYU_USERNAME", "gy_user")
+    monkeypatch.setenv("GUANYU_PASSWORD", "gy_pw")
+    monkeypatch.delenv("ITDIDA_USERNAME", raising=False)
+    cfg = get_cfg("guanyu")
+    adapter = create_adapter(cfg)
+    assert isinstance(adapter, ItdidaAdapter)
+    assert adapter.username == "gy_user" and adapter.password == "gy_pw"
+    assert adapter.origin == "https://gyqq.itdida.com" and adapter.subdomain == "gyqq"
+    h = adapter._headers()
+    assert h["Origin"] == "https://gyqq.itdida.com"
+    assert h["Referer"] == "https://gyqq.itdida.com/itdida-flash/desktop/price-query"
+    lkl = create_adapter(get_cfg("lkl"))
+    assert lkl.base_url == "https://lkl.itdida.com/itdida-api" and lkl.origin == "https://lkl.itdida.com"
+    assert lkl.subdomain == "lkl" and lkl.username == ""  # 未设置 LKL_USERNAME 时为空，不串用 ITDIDA_*
+    # 原来的祺胜·易抵达行为不变
+    qsh = create_adapter(get_cfg("itdida"))
+    assert qsh.origin == "https://qsh.itdida.com" and qsh.subdomain == "qsh"
+    assert qsh.referer == "https://qsh.itdida.com/itdida-flash/desktop/price-query"
+
+
+def test_itdida_multi_instance_quote_uses_own_host(monkeypatch):
+    monkeypatch.setenv("GUANYU_USERNAME", "gy_user")
+    monkeypatch.setenv("GUANYU_PASSWORD", "gy_pw")
+    models = [{"id": "A1", "channelName": "美国联邦-6日达"}]
+    singles = [itdida_single()]
+    h = ItdidaHarness(models, singles)
+    h.adapter = create_adapter(get_cfg("guanyu"))
+    h.adapter._session.post = h._post
+    h.adapter._session.get = h._get
+    with mock.patch("adapters.itdida.websocket.create_connection", side_effect=h._create_ws):
+        items = h.adapter.quote({"destCode": "US", "pcs": 1, "actual": "10", "volcbm": "0.1"})
+    assert items[0]["exception"] == ""
+    url, kw = h.query_calls()[0]
+    assert url == "https://gyqq.itdida.com/itdida-api/flash/price/query"
+    assert kw["headers"]["d"] == make_digest("gyqq", "/itdida-api/flash/price/query", kw["data"].decode("utf-8"),
+                                             h.adapter._visitor)
+    assert kw["headers"]["Origin"] == "https://gyqq.itdida.com"
+    assert h.ws_kwargs["header"][0] == "Origin: https://gyqq.itdida.com"
+    login = [k for u, k in h.calls if u.endswith("/login")][0]
+    assert login["data"] == {"username": "gy_user", "password": "gy_pw"}
+
+
+def test_kld_multi_instance_dtd(monkeypatch):
+    """鼎泰达复用 kld 适配器：缓存文件按 id 区分、环境变量 DTD_*、目的地/仓库按编码映射到本公司 id。"""
+    from adapters.kld import KldAdapter
+    monkeypatch.setenv("DTD_USERNAME", "dtd_user")
+    monkeypatch.setenv("DTD_PASSWORD", "dtd_pw")
+    monkeypatch.delenv("KLD_USERNAME", raising=False)
+    adapter = create_adapter(get_cfg("dtd"))
+    assert isinstance(adapter, KldAdapter)
+    assert adapter.base_url == "https://dtdcn.intelink.net.cn" and adapter.company == "10447"
+    assert adapter.company_id == 10447 and adapter.system_code == "MMS.WEB.C"
+    assert adapter.username == "dtd_user" and adapter.password == "dtd_pw"
+    assert adapter.meta_cache.name == "dtd_meta.json"
+    kld_adapter = create_adapter(get_cfg("kld"))
+    assert kld_adapter.meta_cache.name == "kld_meta.json"
+    assert kld_adapter.username == ""  # 不串用 DTD_*
+    # 元数据映射：destCode=US → 鼎泰达的 9001；仓库按名称「福永仓」→ 7001
+    fake_meta = {
+        "destinations": [{"id": 9001, "destCode": "US", "destName": "美国"}, {"id": 9002, "destCode": "CA", "destName": "加拿大"}],
+        "warehouses": [{"id": 7000, "code": "SZ", "name": "深圳仓"}, {"id": 7001, "code": "FY", "name": "福永仓"}],
+    }
+    adapter._meta_cache = fake_meta
+    adapter._meta_ts = 9e18
+    assert adapter._resolve_ids({"destId": US, "destCode": "US", "withStatId": 1039, "statCode": "FY", "statName": "福永仓"}) == (9001, 7001)
+    assert adapter._resolve_ids({"destId": US, "destCode": "", "withStatId": 1039, "statName": "福永仓"}) == (US, 7001)
+    # 本公司没有匹配的仓库时：不能把 kld 的 withStatId(1039) 发给别家公司
+    assert adapter._resolve_ids({"destId": US, "destCode": "ZZ", "withStatId": 1039, "statCode": "XX", "statName": "不存在"}) == (US, None)
+    # kld 自己找不到时保持原值
+    assert kld_adapter._resolve_ids.__self__.id == "kld"
+    kld_adapter._meta_cache = fake_meta
+    kld_adapter._meta_ts = 9e18
+    assert kld_adapter._resolve_ids({"destId": US, "destCode": "ZZ", "withStatId": 1039}) == (US, 1039)
 
 
 def test_api_index_page():
@@ -834,3 +940,34 @@ def test_two_systems_live_merge():
     assert any(q["isBestScore"] for q in d["quotes"])
     print("\n[融合结果] 有效报价", d["aggregate"]["validCount"], "最低总价", d["aggregate"]["minTotal"],
           "最优:", [(q["systemLabel"], q["productName"], q["totalChargeStandard"], q["score"]) for q in d["quotes"][:3]])
+
+
+HAS_GUANYU = bool(os.environ.get("GUANYU_USERNAME") and os.environ.get("GUANYU_PASSWORD"))
+HAS_DTD = bool(os.environ.get("DTD_USERNAME") and os.environ.get("DTD_PASSWORD"))
+
+
+@pytest.mark.skipif(not HAS_GUANYU, reason="未设置 GUANYU_USERNAME / GUANYU_PASSWORD，跳过冠誉实时测试")
+def test_guanyu_live_quote():
+    adapter = create_adapter(get_cfg("guanyu"))
+    items = adapter.quote({"productLargeId": None, "destCode": "US", "destName": "美国", "pcs": 1,
+                           "actual": "10", "volcbm": "0.1", "packing": "WPX"})
+    valid = [x for x in items if not (x.get("exception") or "").strip()]
+    assert len(items) >= 50, f"渠道数异常：{len(items)}"
+    assert len(valid) >= 5, f"有效报价数异常：{len(valid)}"
+    for x in valid:
+        assert x["totalChargeStandard"] > 0 and x["productLargeName"] in {"DHL", "FEDEX", "UPS", "专线"}
+    cheapest = min(valid, key=lambda x: x["totalChargeStandard"])
+    print("\n[冠誉实时] 渠道", len(items), "有效", len(valid), "最低总价", cheapest["totalChargeStandard"], cheapest["productName"])
+
+
+@pytest.mark.skipif(not HAS_DTD, reason="未设置 DTD_USERNAME / DTD_PASSWORD，跳过鼎泰达实时测试")
+def test_dtd_live_quote():
+    adapter = create_adapter(get_cfg("dtd"))
+    items = adapter.quote({"productLargeId": None, "destId": US, "destCode": "US", "destName": "美国",
+                           "withStatId": 1039, "statCode": "FY", "statName": "福永仓", "pcs": 1,
+                           "actual": "10", "volcbm": "0.1", "packing": "WPX", "goodsTypes": ["PH"], "sortType": "PRICE"})
+    valid = [x for x in items if not (x.get("exception") or "").strip()]
+    assert len(items) >= 50, f"渠道数异常：{len(items)}"
+    assert len(valid) >= 5, f"有效报价数异常：{len(valid)}"
+    cheapest = min(valid, key=lambda x: x["totalChargeStandard"])
+    print("\n[鼎泰达实时] 渠道", len(items), "有效", len(valid), "最低总价", cheapest["totalChargeStandard"], cheapest["productName"])

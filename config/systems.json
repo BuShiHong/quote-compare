@@ -22,6 +22,40 @@
       "username": "",
       "password": "",
       "wayTypeList": [0, 2]
+    },
+    {
+      "id": "guanyu",
+      "label": "冠誉",
+      "type": "itdida",
+      "enabled": true,
+      "base_url": "https://gyqq.itdida.com/itdida-api",
+      "subdomain": "gyqq",
+      "username": "",
+      "password": "",
+      "wayTypeList": [0, 2]
+    },
+    {
+      "id": "lkl",
+      "label": "乐凯龙",
+      "type": "itdida",
+      "enabled": true,
+      "base_url": "https://lkl.itdida.com/itdida-api",
+      "subdomain": "lkl",
+      "username": "",
+      "password": "",
+      "wayTypeList": [0, 2]
+    },
+    {
+      "id": "dtd",
+      "label": "鼎泰达",
+      "type": "kld",
+      "enabled": true,
+      "base_url": "https://dtdcn.intelink.net.cn",
+      "company": "10447",
+      "company_id": 10447,
+      "system_code": "MMS.WEB.C",
+      "username": "",
+      "password": ""
     }
   ]
 }

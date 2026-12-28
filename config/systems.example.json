@@ -1,5 +1,5 @@
 {
-  "_说明": "数据来源配置示例。config/systems.json 的 systems 数组里按此结构配置；type 支持 kld（跨境Q5 专用适配器）、itdida（祺胜·易抵达 专用适配器）和 generic_http（通用 HTTP 配置驱动适配器）。前两项是当前已接入的两个实时数据源，第 3 项是接入其他系统时的模板。账号密码建议用环境变量（KLD_USERNAME/KLD_PASSWORD、ITDIDA_USERNAME/ITDIDA_PASSWORD），也可以直接填在 username/password 里（明文，注意保管）。",
+  "_说明": "数据来源配置示例。config/systems.json 的 systems 数组里按此结构配置；type 支持 kld（跨境Q5 平台适配器，凯利德/鼎泰达共用）、itdida（易抵达平台适配器，祺胜/冠誉/乐凯龙共用）和 generic_http（通用 HTTP 配置驱动适配器）。账号密码按系统 id 取环境变量 <ID>_USERNAME / <ID>_PASSWORD（kld → KLD_*，itdida → ITDIDA_*，guanyu → GUANYU_*，lkl → LKL_*，dtd → DTD_*），也可以写到本地文件 config/systems.local.json（已被 .gitignore 忽略，不会提交）或直接填在 username/password 里（明文，注意保管）。",
   "systems": [
     {
       "id": "kld",
@@ -24,6 +24,40 @@
       "password": "环境变量 ITDIDA_PASSWORD（或直接填密码）",
       "wayTypeList": [0, 2],
       "ws_timeout": 25
+    },
+    {
+      "id": "guanyu",
+      "label": "冠誉",
+      "type": "itdida",
+      "enabled": true,
+      "base_url": "https://gyqq.itdida.com/itdida-api",
+      "subdomain": "gyqq",
+      "username": "环境变量 GUANYU_USERNAME（或直接填账号）",
+      "password": "环境变量 GUANYU_PASSWORD（或直接填密码）",
+      "wayTypeList": [0, 2]
+    },
+    {
+      "id": "lkl",
+      "label": "乐凯龙",
+      "type": "itdida",
+      "enabled": true,
+      "base_url": "https://lkl.itdida.com/itdida-api",
+      "subdomain": "lkl",
+      "username": "环境变量 LKL_USERNAME（或直接填账号）",
+      "password": "环境变量 LKL_PASSWORD（或直接填密码）",
+      "wayTypeList": [0, 2]
+    },
+    {
+      "id": "dtd",
+      "label": "鼎泰达",
+      "type": "kld",
+      "enabled": true,
+      "base_url": "https://dtdcn.intelink.net.cn",
+      "company": "10447",
+      "company_id": 10447,
+      "system_code": "MMS.WEB.C",
+      "username": "环境变量 DTD_USERNAME（或直接填账号）",
+      "password": "环境变量 DTD_PASSWORD（或直接填密码）"
     },
     {
       "id": "other_sys",

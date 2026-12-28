@@ -1,8 +1,8 @@
 """报价比价系统 - FastAPI 后端
 
 启动：python -m uvicorn app:app --host 127.0.0.1 --port 8010
-（kld 实时数据需要环境变量 KLD_USERNAME / KLD_PASSWORD，易抵达需要 ITDIDA_USERNAME / ITDIDA_PASSWORD，
-  或在 config/systems.json 里填账号密码；云平台部署时监听平台注入的 PORT 环境变量）
+（每个系统的账号密码取环境变量 <ID>_USERNAME / <ID>_PASSWORD，如 KLD_*、ITDIDA_*、GUANYU_*、LKL_*、DTD_*，
+  或写在本地 config/systems.local.json（不提交到仓库）；云平台部署时监听平台注入的 PORT 环境变量）
 """
 from __future__ import annotations
 
@@ -20,6 +20,9 @@ from adapters.base import QuoteError
 
 ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT / "config" / "systems.json"
+# 本地凭据文件（不提交到仓库，.gitignore 已忽略）：按系统 id 覆盖 systems.json 里已有系统的
+# username/password 等字段；id 不在 systems.json 里的条目会被忽略（系统清单以 systems.json 为准）。
+LOCAL_CONFIG_PATH = ROOT / "config" / "systems.local.json"
 STATIC_DIR = ROOT / "static"
 
 app = FastAPI(title="报价比价系统", version="1.0.0")
@@ -28,11 +31,29 @@ _adapters: dict[str, Any] = {}
 _adapters_loaded = False
 
 
+def load_config() -> dict:
+    cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    systems = list(cfg.get("systems", []))
+    if LOCAL_CONFIG_PATH.exists():
+        try:
+            local = json.loads(LOCAL_CONFIG_PATH.read_text(encoding="utf-8"))
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] 读取 {LOCAL_CONFIG_PATH.name} 失败：{e}")
+            local = {}
+        by_id = {s.get("id"): s for s in systems}
+        for ls in local.get("systems", []) or []:
+            sid = ls.get("id")
+            if sid and sid in by_id:
+                by_id[sid].update(ls)
+    cfg["systems"] = systems
+    return cfg
+
+
 def load_adapters(force: bool = False) -> dict[str, Any]:
     global _adapters, _adapters_loaded
     if _adapters_loaded and not force:
         return _adapters
-    cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    cfg = load_config()
     adapters = {}
     for s in cfg.get("systems", []):
         try:
@@ -81,7 +102,7 @@ def index():
 
 @app.get("/api/systems")
 def api_systems():
-    cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    cfg = load_config()
     out = []
     for s in cfg.get("systems", []):
         out.append({

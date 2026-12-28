@@ -32,8 +32,10 @@ from .base import BaseAdapter, QuoteError
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36")
-ORIGIN = "https://qsh.itdida.com"
-REFERER = "https://qsh.itdida.com/itdida-flash/desktop/price-query"
+# 同一个「易抵达跨境物流系统」被多家货代使用（qsh / gyqq / lkl …），
+# Origin / Referer / 接口根路径都从 base_url 推导，账号密码按系统 id 取环境变量 <ID>_USERNAME / <ID>_PASSWORD。
+DEFAULT_BASE_URL = "https://qsh.itdida.com/itdida-api"
+REFERER_PATH = "/itdida-flash/desktop/price-query"
 
 # 包裹类型：DOC=0, WPX=1, PAK=2（来自字典接口 /flash/dictionary/type/0/18）
 PACKAGE_TYPES = {"DOC": 0, "WPX": 1, "PAK": 2}
@@ -87,12 +89,16 @@ class ItdidaAdapter(BaseAdapter):
 
     def __init__(self, cfg: dict):
         super().__init__(cfg)
-        self.base_url = (cfg.get("base_url") or "https://qsh.itdida.com/itdida-api").rstrip("/")
-        host = urlparse(self.base_url).hostname or ""
+        self.base_url = (cfg.get("base_url") or DEFAULT_BASE_URL).rstrip("/")
+        u = urlparse(self.base_url)
+        host = u.hostname or ""
+        self.origin = f"{u.scheme}://{u.netloc}"
+        self.referer = self.origin + (cfg.get("referer_path") or REFERER_PATH)
         self.subdomain = cfg.get("subdomain") or host.split(".")[0]
-        self.base_path = urlparse(self.base_url).path.rstrip("/")
-        self.username = cfg.get("username") or os.environ.get("ITDIDA_USERNAME", "")
-        self.password = str(cfg.get("password") or os.environ.get("ITDIDA_PASSWORD", ""))
+        self.base_path = u.path.rstrip("/")
+        self.env_prefix = cfg.get("env_prefix") or self.id.upper()
+        self.username = cfg.get("username") or os.environ.get(self.env_prefix + "_USERNAME", "")
+        self.password = str(cfg.get("password") or os.environ.get(self.env_prefix + "_PASSWORD", ""))
         self.ws_timeout = float(cfg.get("ws_timeout", 25))
         self._lock = threading.Lock()
         self._token: str | None = None
@@ -106,8 +112,8 @@ class ItdidaAdapter(BaseAdapter):
     def _headers(self, extra: dict | None = None) -> dict:
         h = {
             "User-Agent": UA,
-            "Referer": REFERER,
-            "Origin": ORIGIN,
+            "Referer": self.referer,
+            "Origin": self.origin,
             "Accept": "application/json, text/plain, */*",
             "w": self._ws_token,
         }
@@ -119,7 +125,8 @@ class ItdidaAdapter(BaseAdapter):
 
     def _login(self) -> None:
         if not self.username:
-            raise QuoteError("未配置易抵达账号（config/systems.json → username/password 或环境变量 ITDIDA_USERNAME/ITDIDA_PASSWORD）")
+            raise QuoteError(f"未配置易抵达账号（config/systems.json → username/password 或环境变量 "
+                             f"{self.env_prefix}_USERNAME/{self.env_prefix}_PASSWORD）")
         try:
             r = self._session.post(self.base_url + "/login", data={"username": self.username, "password": self.password},
                                    headers=self._headers(), timeout=30)
@@ -204,7 +211,7 @@ class ItdidaAdapter(BaseAdapter):
     def _open_ws(self):
         url = self._ws_endpoint()
         try:
-            ws = websocket.create_connection(url, timeout=10, header=["Origin: " + ORIGIN, "User-Agent: " + UA])
+            ws = websocket.create_connection(url, timeout=10, header=["Origin: " + self.origin, "User-Agent: " + UA])
         except Exception as e:  # noqa: BLE001
             raise QuoteError(f"易抵达查价服务（websocket）连接失败：{e}")
         try:
