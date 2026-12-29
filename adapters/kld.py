@@ -74,8 +74,8 @@ class KldAdapter(BaseAdapter):
         self.env_prefix = cfg.get("env_prefix") or self.id.upper()
         self.meta_cache = META_DIR / f"{self.id}_meta.json"
         # 账号密码优先读配置；配置文件里留空时从环境变量读取（避免把凭据写进文件）
-        self.username = cfg.get("username") or os.environ.get(self.env_prefix + "_USERNAME", "")
-        self.password = str(cfg.get("password") or os.environ.get(self.env_prefix + "_PASSWORD", ""))
+        self.username = str(cfg.get("username") or os.environ.get(self.env_prefix + "_USERNAME", "") or "").strip()
+        self.password = str(cfg.get("password") or os.environ.get(self.env_prefix + "_PASSWORD", "") or "").strip()
         self._lock = threading.Lock()
         self._token: str | None = None
         self._token_ts: float = 0.0

@@ -248,8 +248,8 @@ class ChaorunAdapter(BaseAdapter):
         super().__init__(cfg)
         self.base_url = (cfg.get("base_url") or DEFAULT_BASE_URL).rstrip("/")
         self.env_prefix = cfg.get("env_prefix") or self.id.upper()
-        self.username = cfg.get("username") or os.environ.get(self.env_prefix + "_USERNAME", "")
-        self.password = str(cfg.get("password") or os.environ.get(self.env_prefix + "_PASSWORD", ""))
+        self.username = str(cfg.get("username") or os.environ.get(self.env_prefix + "_USERNAME", "") or "").strip()
+        self.password = str(cfg.get("password") or os.environ.get(self.env_prefix + "_PASSWORD", "") or "").strip()
         self.goods_type_id = str(cfg.get("ptypeid") or "")       # 物品类别，空=全部
         self.logistic = str(cfg.get("logistic") or "")           # 业务类型，空=全部
         self.analyse_remote = bool(cfg.get("analyse_remote", False))

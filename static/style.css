@@ -92,6 +92,8 @@ a:hover { text-decoration: underline; }
 
 .systems-row { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding-top: 6px; border-top: 1px dashed var(--border); font-size: 13px; color: #555; }
 .systems-row label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.systems-row .sys-count { color: var(--primary); font-weight: bold; }
+.systems-row .sys-count.err { color: var(--red); font-weight: normal; }
 
 /* 目的地下拉 */
 .dest-panel {

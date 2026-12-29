@@ -163,8 +163,8 @@ class JunhuiAdapter(BaseAdapter):
         super().__init__(cfg)
         self.base_url = (cfg.get("base_url") or DEFAULT_BASE_URL).rstrip("/")
         self.env_prefix = cfg.get("env_prefix") or self.id.upper()
-        self.username = cfg.get("username") or os.environ.get(self.env_prefix + "_USERNAME", "")
-        self.password = str(cfg.get("password") or os.environ.get(self.env_prefix + "_PASSWORD", ""))
+        self.username = str(cfg.get("username") or os.environ.get(self.env_prefix + "_USERNAME", "") or "").strip()
+        self.password = str(cfg.get("password") or os.environ.get(self.env_prefix + "_PASSWORD", "") or "").strip()
         # 页面只收一个「重量 KG」：体积重按 CBM×1e6÷除数 折算，取实重与体积重的较大值
         self.vol_divisor = float(cfg.get("vol_divisor", 6000))
         self.channel_type = cfg.get("channel_type") or "ALL"

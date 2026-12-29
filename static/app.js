@@ -23,6 +23,7 @@
     keyword: '',
     systemFilter: '',
     lastResult: null,
+    systemCounts: {},       // 上次查询各系统返回数量 { id: { ok, validCount, totalChannels, error } }
     filtered: [],
     history: []
   };
@@ -96,9 +97,16 @@
 
   function renderSystems() {
     const row = $('systemsRow');
-    row.innerHTML = '<span style="color:#888">数据来源：</span>' + state.systems.map(s =>
-      `<label><input type="checkbox" data-sys="${esc(s.id)}" ${state.selectedSystems.includes(s.id) ? 'checked' : ''}> ${esc(s.label)}</label>`
-    ).join('') + '<span style="color:#aaa;font-size:12px">（可同时勾选多个系统对比报价）</span>';
+    row.innerHTML = '<span style="color:#888">数据来源：</span>' + state.systems.map(s => {
+      const c = state.systemCounts[s.id];
+      let suffix = '';
+      if (c) {
+        suffix = c.ok
+          ? `<span class="sys-count" title="渠道 ${esc(c.totalChannels)} 个，有效报价 ${esc(c.validCount)} 条">（${esc(c.validCount)}）</span>`
+          : `<span class="sys-count err" title="${esc(c.error || '查询失败')}">（失败）</span>`;
+      }
+      return `<label title="${esc(s.label)}"><input type="checkbox" data-sys="${esc(s.id)}" ${state.selectedSystems.includes(s.id) ? 'checked' : ''}> ${esc(s.label)}${suffix}</label>`;
+    }).join('') + '<span style="color:#aaa;font-size:12px">（可同时勾选多个系统对比报价）</span>';
     row.querySelectorAll('input[type=checkbox]').forEach(cb => {
       cb.addEventListener('change', () => {
         state.selectedSystems = [...row.querySelectorAll('input[type=checkbox]:checked')].map(c => c.dataset.sys);
@@ -285,6 +293,8 @@
 
     const btn = $('quoteBtn');
     btn.disabled = true; btn.textContent = '查询中...';
+    state.systemCounts = {};
+    renderSystems();
     try {
       const payload = {
         systems: state.selectedSystems,
@@ -328,7 +338,12 @@
     $('summaryCond').textContent = '查询条件： ' + condText(q);
     $('summaryCount').textContent = `共${d.aggregate.validCount}条报价`;
 
-    // 各系统统计
+    // 各系统统计（并回写到“数据来源”系统名后的括号数量）
+    state.systemCounts = {};
+    (d.results || []).forEach(r => {
+      state.systemCounts[r.system] = { ok: !!r.ok, validCount: r.validCount || 0, totalChannels: r.totalChannels || 0, error: r.error || '' };
+    });
+    renderSystems();
     $('sysStats').innerHTML = (d.results || []).map(r => {
       if (!r.ok) return `<span class="sys-stat err">${esc(r.label)}：${esc(r.error || '失败')}</span>`;
       const exc = (r.exceptionSummary || []).slice(0, 4).map(x => `${x.reason} ${x.count}`).join('、');
@@ -411,7 +426,7 @@
       </tr>`;
     }).join('');
     return `<table class="result"><thead><tr>
-      <th>来源系统</th><th>销售产品</th><th>产品类目</th><th>参考时效</th><th>目的地名称</th><th>计费重</th><th>单价</th><th>预估总价</th><th>操作</th>
+      <th>代理</th><th>销售产品</th><th>产品类目</th><th>参考时效</th><th>目的地名称</th><th>计费重</th><th>单价</th><th>预估总价</th><th>操作</th>
     </tr></thead><tbody>${rows}</tbody></table>`;
   }
 
@@ -438,7 +453,7 @@
       </tr>`;
     }).join('');
     return `<table class="result"><thead><tr>
-      <th>序号</th><th>来源系统</th><th>销售产品</th><th>产品描述</th><th>产品类目</th><th>计费重</th><th>单价(CNY)</th><th>总费用(CNY)</th><th>运费(CNY)</th><th>附加费(CNY)</th><th>运费计算公式</th><th>材积除以数</th><th>可用货物类型</th><th>时效</th><th>操作</th>
+      <th>序号</th><th>代理</th><th>销售产品</th><th>产品描述</th><th>产品类目</th><th>计费重</th><th>单价(CNY)</th><th>总费用(CNY)</th><th>运费(CNY)</th><th>附加费(CNY)</th><th>运费计算公式</th><th>材积除以数</th><th>可用货物类型</th><th>时效</th><th>操作</th>
     </tr></thead><tbody>${rows}</tbody></table>`;
   }
 
@@ -456,7 +471,7 @@
     const fuelPct = q.fuelRate != null ? (q.fuelRate * 100).toFixed(2) + '%' : '-';
     const html = `
       <div class="kv">
-        <span class="k">来源系统</span><span>${esc(q.systemLabel)}</span>
+        <span class="k">代理</span><span>${esc(q.systemLabel)}</span>
         <span class="k">产品类目</span><span>${esc(q.productCategoryName || '-')}</span>
         <span class="k">目的地</span><span>${esc(q.destName || '-')}</span>
         <span class="k">计费重</span><span>${fmtWeight(q.weig)} ${esc(q.chargeUnit || 'KG')}</span>

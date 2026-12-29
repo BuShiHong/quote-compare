@@ -83,8 +83,8 @@ class YidaiAdapter(BaseAdapter):
         super().__init__(cfg)
         self.base_url = (cfg.get("base_url") or DEFAULT_BASE_URL).rstrip("/")
         self.env_prefix = cfg.get("env_prefix") or self.id.upper()
-        self.username = cfg.get("username") or os.environ.get(self.env_prefix + "_USERNAME", "")
-        self.password = str(cfg.get("password") or os.environ.get(self.env_prefix + "_PASSWORD", ""))
+        self.username = str(cfg.get("username") or os.environ.get(self.env_prefix + "_USERNAME", "") or "").strip()
+        self.password = str(cfg.get("password") or os.environ.get(self.env_prefix + "_PASSWORD", "") or "").strip()
         # 查价接口只收一个「计费重」：体积重按 CBM×1e6÷除数 折算，取实重与体积重的较大值
         self.vol_divisor = float(cfg.get("vol_divisor", 6000))
         self.bussiness_types = list(cfg.get("bussiness_type_list") or ["0", "1", "2"])

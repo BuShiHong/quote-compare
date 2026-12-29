@@ -776,6 +776,20 @@ def test_itdida_multi_instance_origin_and_env(monkeypatch):
     assert qsh.referer == "https://qsh.itdida.com/itdida-flash/desktop/price-query"
 
 
+def test_credentials_whitespace_is_trimmed(monkeypatch):
+    """环境变量里的用户名/密码若带首尾空格或换行（粘贴 secrets 时常见），登录前自动去掉。"""
+    cfg = get_cfg("lkl")
+    monkeypatch.setenv("LKL_USERNAME", " 18888880159\n")
+    monkeypatch.setenv("LKL_PASSWORD", "LKL123456 \r\n")
+    lkl = create_adapter(cfg)
+    assert lkl.username == "18888880159" and lkl.password == "LKL123456"
+    cfg_yht = get_cfg("yht")
+    monkeypatch.setenv("YHT_USERNAME", " BGSZ ")
+    monkeypatch.setenv("YHT_PASSWORD", "Wang1992\t")
+    yht = create_adapter(cfg_yht)
+    assert yht.username == "BGSZ" and yht.password == "Wang1992"
+
+
 def test_itdida_multi_instance_quote_uses_own_host(monkeypatch):
     monkeypatch.setenv("GUANYU_USERNAME", "gy_user")
     monkeypatch.setenv("GUANYU_PASSWORD", "gy_pw")
@@ -836,6 +850,21 @@ def test_api_index_page():
     assert r.status_code == 200 and "报价比价系统" in r.text
     assert client.get("/static/app.js").status_code == 200
     assert client.get("/static/style.css").status_code == 200
+
+
+def test_frontend_proxy_label_and_system_counts():
+    """结果表头/明细里的“来源系统”统一叫“代理”；数据来源区按系统记录本次查询数量。"""
+    js = client.get("/static/app.js").text
+    assert "<th>来源系统</th>" not in js
+    assert "来源系统</span>" not in js
+    assert "<th>代理</th>" in js
+    assert '<span class="k">代理</span>' in js
+    # 数据来源区渲染：label 后追加（数量）/（失败），并在结果返回后回写
+    assert "sys-count" in js
+    assert "state.systemCounts[r.system]" in js
+    assert "state.systemCounts[s.id]" in js
+    css = client.get("/static/style.css").text
+    assert ".systems-row .sys-count" in css
 
 
 def test_api_quote_merge_mocked():

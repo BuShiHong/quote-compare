@@ -97,8 +97,8 @@ class ItdidaAdapter(BaseAdapter):
         self.subdomain = cfg.get("subdomain") or host.split(".")[0]
         self.base_path = u.path.rstrip("/")
         self.env_prefix = cfg.get("env_prefix") or self.id.upper()
-        self.username = cfg.get("username") or os.environ.get(self.env_prefix + "_USERNAME", "")
-        self.password = str(cfg.get("password") or os.environ.get(self.env_prefix + "_PASSWORD", ""))
+        self.username = str(cfg.get("username") or os.environ.get(self.env_prefix + "_USERNAME", "") or "").strip()
+        self.password = str(cfg.get("password") or os.environ.get(self.env_prefix + "_PASSWORD", "") or "").strip()
         self.ws_timeout = float(cfg.get("ws_timeout", 25))
         self._lock = threading.Lock()
         self._token: str | None = None
