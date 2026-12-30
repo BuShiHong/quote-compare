@@ -17,7 +17,6 @@
       reZip: '', reCity: '', reState: '', reAddr: ''
     },
     destTab: 'dest',
-    view: 'loose',
     sortType: 'PRICE',
     category: '',
     keyword: '',
@@ -241,16 +240,20 @@
     // 工具条
     $('categoryFilter').addEventListener('change', () => { state.category = $('categoryFilter').value; renderTable(); });
     $('systemFilter').addEventListener('change', () => { state.systemFilter = $('systemFilter').value; renderTable(); });
-    $('keywordInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { state.keyword = $('keywordInput').value.trim(); renderTable(); } });
-    $('keywordInput').addEventListener('input', () => { if ($('keywordInput').value.trim() === '' && state.keyword !== '') { state.keyword = ''; renderTable(); } });
-    $('sortSelect').addEventListener('change', () => { state.sortType = $('sortSelect').value; if (state.lastResult) { state.lastResult.query.sortType = state.sortType; renderTable(); } });
-    document.querySelectorAll('.view-toggle span').forEach(s => {
-      s.addEventListener('click', () => {
-        state.view = s.dataset.view;
-        document.querySelectorAll('.view-toggle span').forEach(x => x.classList.toggle('active', x === s));
-        renderTable();
-      });
+    $('keywordInput').addEventListener('input', () => {
+      state.keyword = $('keywordInput').value.trim();
+      $('keywordClear').style.display = state.keyword ? '' : 'none';
+      renderTable();
     });
+    $('keywordInput').addEventListener('keydown', (e) => { if (e.key === 'Escape') $('keywordClear').click(); });
+    $('keywordClear').addEventListener('click', () => {
+      $('keywordInput').value = '';
+      state.keyword = '';
+      $('keywordClear').style.display = 'none';
+      $('keywordInput').focus();
+      renderTable();
+    });
+    $('sortSelect').addEventListener('change', () => { state.sortType = $('sortSelect').value; if (state.lastResult) { state.lastResult.query.sortType = state.sortType; renderTable(); } });
 
     // 结果区事件委托（明细 / 备注）
     $('resultWrap').addEventListener('click', (e) => {
@@ -374,23 +377,28 @@
     const wrap = $('resultWrap');
     if (!d) return;
     let qs = (d.quotes || []).slice();
+    const total = qs.length;
     if (state.category) qs = qs.filter(q => q.productCategoryName === state.category);
     if (state.systemFilter) qs = qs.filter(q => q.system === state.systemFilter);
     if (state.keyword) {
       const kw = state.keyword.toLowerCase();
-      qs = qs.filter(q => remarkText(q).toLowerCase().includes(kw) || (q.productName || '').toLowerCase().includes(kw));
+      qs = qs.filter(q => [q.systemLabel, q.productName, q.productCode, q.productCategoryName, q.destName, remarkText(q)]
+        .join(' ').toLowerCase().includes(kw));
     }
     if (state.sortType === 'SCORE') qs.sort((a, b) => ((b.score ?? -1) - (a.score ?? -1)) || ((a.totalChargeStandard ?? 1e18) - (b.totalChargeStandard ?? 1e18)));
     else if (state.sortType === 'UNIT') qs.sort((a, b) => (a.totalChargeUnitSum ?? 1e18) - (b.totalChargeUnitSum ?? 1e18));
     else qs.sort((a, b) => (a.totalChargeStandard ?? 1e18) - (b.totalChargeStandard ?? 1e18));
     state.filtered = qs;
+    $('summaryCount').textContent = qs.length === total
+      ? `共${total}条报价`
+      : `共${total}条报价 · 筛选后 ${qs.length} 条`;
 
     if (!qs.length) {
-      wrap.innerHTML = '<div class="empty">暂无数据</div>';
+      wrap.innerHTML = `<div class="empty">${(state.keyword || state.category || state.systemFilter)
+        ? '没有匹配的报价，换个关键词或清空筛选试试' : '暂无数据'}</div>`;
       return;
     }
-    if (state.view === 'loose') wrap.innerHTML = renderLoose(qs);
-    else wrap.innerHTML = renderCompact(qs);
+    wrap.innerHTML = renderLoose(qs);
   }
 
   function badges(q) {
@@ -417,43 +425,16 @@
         <td><span class="sys-tag">${esc(q.systemLabel)}</span></td>
         <td>${productCell(q)}</td>
         <td>${esc(q.productCategoryName || '-')}</td>
-        <td>${agingText(q)}</td>
+        <td class="nowrap">${agingText(q)}</td>
         <td>${esc(q.destName || '-')}</td>
-        <td>${fmtWeight(q.weig)}${esc(q.chargeUnit || 'KG')}</td>
-        <td><span class="price">¥${fmt(q.totalChargeUnitSum)}/${esc(q.chargeUnit || 'KG')}</span></td>
-        <td><span class="total">￥${fmt(q.totalChargeStandard)}</span> <a data-act="detail" data-idx="${i}">| 明细</a></td>
-        <td>${hasRemark ? `<a data-act="remark" data-idx="${i}">备注</a>` : '<span style="color:#bbb">无备注</span>'}</td>
+        <td class="nowrap">${fmtWeight(q.weig)}${esc(q.chargeUnit || 'KG')}</td>
+        <td class="nowrap"><span class="price">¥${fmt(q.totalChargeUnitSum)}/${esc(q.chargeUnit || 'KG')}</span></td>
+        <td class="nowrap"><span class="total">￥${fmt(q.totalChargeStandard)}</span> <a data-act="detail" data-idx="${i}">| 明细</a></td>
+        <td class="nowrap">${hasRemark ? `<a data-act="remark" data-idx="${i}">备注</a>` : '<span style="color:#bbb">无备注</span>'}</td>
       </tr>`;
     }).join('');
     return `<table class="result"><thead><tr>
       <th>代理</th><th>销售产品</th><th>产品类目</th><th>参考时效</th><th>目的地名称</th><th>计费重</th><th>单价</th><th>预估总价</th><th>操作</th>
-    </tr></thead><tbody>${rows}</tbody></table>`;
-  }
-
-  function renderCompact(qs) {
-    const rows = qs.map((q, i) => {
-      const cls = [q.isLowestTotal ? 'best-total' : '', q.isBestScore ? 'best-score' : ''].join(' ').trim();
-      const hasRemark = (q.remarkList || []).length > 0;
-      return `<tr class="${cls}">
-        <td>${i + 1}</td>
-        <td><span class="sys-tag">${esc(q.systemLabel)}</span></td>
-        <td><div class="pname">${esc(q.productName)}${badges(q)}</div></td>
-        <td>${esc(q.productCode || '-')}</td>
-        <td>${esc(q.productCategoryName || '-')}</td>
-        <td>${fmtWeight(q.weig)}</td>
-        <td>${fmt(q.totalChargeUnitSum)}</td>
-        <td><span class="total">${fmt(q.totalChargeStandard)}</span></td>
-        <td>${fmt(q.chargeYf)}</td>
-        <td>${fmt(q.otherfeeStandard)}</td>
-        <td>${esc(q.formulaYf || '-')}</td>
-        <td>${esc(q.divSize == null ? '-' : q.divSize)}</td>
-        <td>${esc(q.usableGoodsTypes || '')}</td>
-        <td>${agingText(q)}</td>
-        <td><a data-act="detail" data-idx="${i}">明细</a>${hasRemark ? ` <a data-act="remark" data-idx="${i}">备注</a>` : ''}</td>
-      </tr>`;
-    }).join('');
-    return `<table class="result"><thead><tr>
-      <th>序号</th><th>代理</th><th>销售产品</th><th>产品描述</th><th>产品类目</th><th>计费重</th><th>单价(CNY)</th><th>总费用(CNY)</th><th>运费(CNY)</th><th>附加费(CNY)</th><th>运费计算公式</th><th>材积除以数</th><th>可用货物类型</th><th>时效</th><th>操作</th>
     </tr></thead><tbody>${rows}</tbody></table>`;
   }
 

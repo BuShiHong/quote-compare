@@ -867,6 +867,23 @@ def test_frontend_proxy_label_and_system_counts():
     assert ".systems-row .sys-count" in css
 
 
+def test_frontend_search_box_and_no_view_toggle():
+    """去掉宽松/紧凑切换；结果搜索改为边输入边筛选，支持清空。"""
+    js = client.get("/static/app.js").text
+    html = client.get("/").text
+    css = client.get("/static/style.css").text
+    assert "view-toggle" not in html and "renderCompact" not in js and "state.view" not in js
+    assert "宽松" not in html and "紧凑" not in html
+    assert 'id="keywordClear"' in html
+    assert "keywordClear" in js
+    assert "state.keyword = $('keywordInput').value.trim()" in js  # input 事件即时筛选
+    assert ".search-box" in css
+    # 搜索覆盖代理名/产品名/类目/目的地/备注
+    assert "[q.systemLabel, q.productName, q.productCode, q.productCategoryName, q.destName, remarkText(q)]" in js
+    # 字号整体放大
+    assert "font-size: 16px; line-height: 1.6" in css
+
+
 def test_api_quote_merge_mocked():
     """两个系统同时查询：验证合并、评分、最优标记、异常统计。"""
     adapters = app_module.load_adapters()

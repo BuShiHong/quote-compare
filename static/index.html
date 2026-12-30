@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>报价比价系统</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="/static/style.css?v=20261229">
+  <link rel="stylesheet" href="/static/style.css?v=20261230">
 </head>
 <body>
   <div class="topbar">
@@ -94,17 +94,15 @@
       <div class="toolbar">
         <select id="categoryFilter"><option value="">全部产品类目</option></select>
         <select id="systemFilter" style="display:none"></select>
-        <input id="keywordInput" placeholder="请输入关键词，按Enter筛选备注">
+        <div class="search-box">
+          <input id="keywordInput" placeholder="搜索代理 / 产品 / 备注">
+          <button class="search-clear" id="keywordClear" title="清空搜索" style="display:none">✕</button>
+        </div>
         <select id="sortSelect">
           <option value="PRICE">总价最低</option>
           <option value="SCORE">综合评分</option>
           <option value="UNIT">单价最低</option>
         </select>
-        <span class="spacer"></span>
-        <div class="view-toggle">
-          <span class="active" data-view="loose" id="viewLoose">宽松</span>
-          <span data-view="compact" id="viewCompact">紧凑</span>
-        </div>
       </div>
 
       <div id="resultWrap"><div class="empty">请填写查询条件后点击「查价」</div></div>
@@ -121,6 +119,6 @@
 
   <div class="toast" id="toast"></div>
 
-  <script src="/static/app.js?v=20261229"></script>
+  <script src="/static/app.js?v=20261230"></script>
 </body>
 </html>
